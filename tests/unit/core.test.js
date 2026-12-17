@@ -78,7 +78,7 @@ test('sync gives each student a unique token and short code', () => {
   assert.strictEqual(tokens.size, 3);
   assert.strictEqual(codes.size, 3);
   students.forEach((s) => {
-    assert.match(s.token, /^[A-Za-z0-9]{24}$/);
+    assert.match(s.token, /^[A-Za-z0-9]{12}$/);
     assert.match(s.code, /^[A-Z2-9]{6}$/);
   });
 });
@@ -89,6 +89,35 @@ test('sync is idempotent', () => {
   assert.strictEqual(r.created, 0);
   const again = ok('admin.overview', ADMIN).students;
   assert.deepStrictEqual(again.map((s) => s.token), students.map((s) => s.token));
+});
+
+test('sync replaces old 24-character log links, and the old ones stop working', () => {
+  const { store, ok, call, students, outbox } = setup();
+  const s = students[0];
+  ok('admin.setContacts', { ...ADMIN, studentId: s.studentId, contacts: [{ email: 'mom@example.com' }] });
+  ok('admin.emailLinks', ADMIN);
+  assert.strictEqual(outbox.length, 1);
+
+  // Simulate a link issued before log links were shortened.
+  const t = store.db.tables.Students;
+  const oldToken = 'A'.repeat(24);
+  t.rows.find((r) => String(r[t.headers.indexOf('studentId')]) === s.studentId)[t.headers.indexOf('token')] = oldToken;
+
+  const r = ok('admin.syncRoster', ADMIN);
+  assert.strictEqual(r.reissued, 1);
+  assert.strictEqual(call('student.get', { token: oldToken }).status, 404);
+  const after = ok('admin.overview', ADMIN).students;
+  const fresh = after.find((x) => x.studentId === s.studentId);
+  assert.match(fresh.token, /^[A-Za-z0-9]{12}$/);
+  ok('student.get', { token: fresh.token });
+  // Other students keep their links.
+  assert.deepStrictEqual(after.filter((x) => x !== fresh).map((x) => x.token), students.slice(1).map((x) => x.token));
+  // The family is due the new link.
+  assert.strictEqual(fresh.contacts[0].linksSentAt, '');
+  ok('admin.emailLinks', ADMIN);
+  assert.strictEqual(outbox.length, 2);
+  assert.ok(outbox[1].body.includes('/s/' + fresh.token));
+  assert.strictEqual(ok('admin.syncRoster', ADMIN).reissued, 0);
 });
 
 test('student logs minutes for today and past days, totals add up', () => {

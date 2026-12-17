@@ -427,7 +427,9 @@
       var r = await adminApi('admin.syncRoster');
       await load();
       $('sync-notice').innerHTML = '<div class="notice" style="margin:1rem 0 0">Roster synced: ' + r.total + ' students, ' +
-        r.created + ' new link(s) created' + (r.orphaned ? ', ' + r.orphaned + ' student(s) no longer in the roster (their data is kept)' : '') + '.</div>';
+        r.created + ' new link(s) created' +
+        (r.reissued ? ', ' + r.reissued + ' old long log link(s) replaced with short ones (the old links no longer work; click <strong>Email links to families</strong> to send the new ones)' : '') +
+        (r.orphaned ? ', ' + r.orphaned + ' student(s) no longer in the roster (their data is kept)' : '') + '.</div>';
     } catch (err) {
       $('sync-notice').innerHTML = '<div class="notice error" style="margin:1rem 0 0">' + RA.esc(err.message) + '</div>';
     } finally {

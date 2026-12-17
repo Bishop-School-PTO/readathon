@@ -80,6 +80,10 @@ var SETTING_TYPES = {
 var NAME_FORMATS = ['first', 'firstLastInitial', 'full'];
 var CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 var TOKEN_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+// Private log-link tokens. 12 characters is ~71 random bits: short enough to type, far too many to guess.
+// Only this length is accepted; syncRoster reissues any other (e.g. the old 24-character ones).
+var LOG_TOKEN_LENGTH = 12;
+var LOG_TOKEN_RE = new RegExp('^[A-Za-z0-9]{' + LOG_TOKEN_LENGTH + '}$');
 var MAX_BOOKS_PER_STUDENT = 300;
 var MAX_CONTACTS = 5;
 var MAX_LINK_EMAILS_PER_DAY = 10; // per student, from the student page
@@ -466,7 +470,7 @@ function findStudentRecord(ctx, field, value) {
 
 /** Resolves a private student token to the roster entry + Students record. */
 function requireStudent(ctx, token) {
-  var rec = /^[A-Za-z0-9]{12,64}$/.test(str(token)) ? findStudentRecord(ctx, 'token', token) : null;
+  var rec = LOG_TOKEN_RE.test(str(token)) ? findStudentRecord(ctx, 'token', token) : null;
   var info = rec ? getRoster(ctx).byId[str(rec.studentId)] : null;
   if (!info) throw new ApiError('We could not find this reading log. Please check your link.', 404);
   return { rec: rec, info: withCode(info, rec) };
@@ -917,7 +921,7 @@ var ACTIONS = {
     return ctx.store.withLock(function () {
       var rec = findStudentRecord(ctx, 'studentId', req.studentId);
       if (!rec) throw new ApiError('Student not found.', 404);
-      rec.token = randomString(ctx.env, 24, TOKEN_ALPHABET);
+      rec.token = randomString(ctx.env, LOG_TOKEN_LENGTH, TOKEN_ALPHABET);
       rec.updatedAt = ctx.env.now();
       saveRecord(ctx, loadTable(ctx, 'Students'), rec);
       return { studentId: str(rec.studentId), token: rec.token };
@@ -1570,6 +1574,7 @@ function syncRoster(ctx) {
   var now = ctx.env.now();
   var created = 0;
   var updated = 0;
+  var reissued = {};
   roster.list.forEach(function (st) {
     var name = (st.firstName + ' ' + st.lastName).trim();
     var rec = byId[st.studentId];
@@ -1582,7 +1587,12 @@ function syncRoster(ctx) {
     } else if (str(rec.studentName) !== name || str(rec.grade) !== st.grade || str(rec.teacher) !== st.teacher) {
       updated++;
     }
-    if (!str(rec.token)) rec.token = unique(24, TOKEN_ALPHABET, usedTokens);
+    if (str(rec.token) && !LOG_TOKEN_RE.test(str(rec.token))) {
+      // An old-format link: replace it. The old one stops working.
+      rec.token = '';
+      reissued[st.studentId] = true;
+    }
+    if (!str(rec.token)) rec.token = unique(LOG_TOKEN_LENGTH, TOKEN_ALPHABET, usedTokens);
     if (!str(rec.code)) rec.code = unique(6, CODE_ALPHABET, usedCodes);
     rec.studentName = name;
     rec.grade = st.grade;
@@ -1590,8 +1600,17 @@ function syncRoster(ctx) {
   });
   ctx.store.replaceRows('Students', table.records.map(function (r) { return toRow(table, r); }));
   delete ctx.memo['table:Students'];
+  var reissuedCount = Object.keys(reissued).length;
+  if (reissuedCount) {
+    // Families were sent the old links: mark them unsent so "Email links to families" sends the new ones.
+    delete ctx.memo['table:Contacts'];
+    var contacts = loadTable(ctx, 'Contacts');
+    contacts.records.forEach(function (r) { if (reissued[str(r.studentId)]) r.linksSentAt = ''; });
+    ctx.store.replaceRows('Contacts', contacts.records.map(function (r) { return toRow(contacts, r); }));
+    delete ctx.memo['table:Contacts'];
+  }
   var orphaned = table.records.filter(function (r) { return !roster.byId[str(r.studentId)]; }).length;
-  return { created: created, updated: updated, total: roster.list.length, orphaned: orphaned };
+  return { created: created, updated: updated, reissued: reissuedCount, total: roster.list.length, orphaned: orphaned };
 }
 
 if (typeof module !== 'undefined' && module.exports) {
