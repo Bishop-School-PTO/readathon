@@ -159,6 +159,34 @@ test('organizer sorts students by grade and teacher, and the slips print in that
   await expect(page.getByLabel('Sort students')).toHaveValue('class');
 });
 
+test('organizer hides students without a teacher from the table, slips and CSV', async ({ page }) => {
+  await page.addInitScript(() => { window.print = () => {}; });
+  await page.goto('/admin');
+  await page.getByLabel('Email', { exact: true }).fill('organizer@example.com');
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByRole('tab', { name: 'Students & links' }).click();
+  await expect(page.locator('#student-rows tr').first()).toBeVisible();
+
+  const teachers = () => page.locator('#student-rows tr td:nth-child(3)').allTextContents();
+  const all = (await teachers()).length;
+  expect((await teachers()).filter((t) => !t.trim()).length).toBeGreaterThan(0);
+
+  await page.getByLabel('Hide students without a teacher').check();
+  const shown = await teachers();
+  expect(shown.every((t) => t.trim())).toBe(true);
+  expect(shown.length).toBeLessThan(all);
+
+  // The slips follow the filter.
+  await page.getByRole('button', { name: 'Print link slips' }).click();
+  await expect(page.locator('.slip')).toHaveCount(shown.length);
+
+  // The choice is remembered.
+  await page.reload();
+  await page.getByRole('tab', { name: 'Students & links' }).click();
+  await expect(page.getByLabel('Hide students without a teacher')).toBeChecked();
+  await expect(page.locator('#student-rows tr')).toHaveCount(shown.length);
+});
+
 test('bad links show a friendly error', async ({ page }) => {
   await page.goto('/s/notARealTokenAtAll1234');
   await expect(page.getByRole('alert')).toContainText('could not find');

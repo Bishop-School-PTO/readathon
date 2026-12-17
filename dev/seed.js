@@ -5,6 +5,7 @@ const LAST = ['Garcia', 'Nguyen', 'Smith', 'Patel', 'Kim', 'Lopez', 'Brown', 'Ch
 const CLASSES = [
   ['K', 'Ms. Rivera'], ['1', 'Mrs. Okafor'], ['2', 'Mr. Lindqvist'],
   ['3', 'Ms. Tanaka'], ['3', 'Mr. Chen'], ['4', 'Mrs. Alvarez'], ['5', 'Mr. Brooks'],
+  ['5', ''], // no teacher in the roster, as happens in real spreadsheets
 ];
 
 function buildRoster() {

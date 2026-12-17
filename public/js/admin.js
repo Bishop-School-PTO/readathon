@@ -216,8 +216,10 @@
   function visibleStudents() {
     var q = $('student-search').value.trim().toLowerCase();
     var cls = $('student-class').value;
+    var needTeacher = $('student-has-teacher').checked;
     var rows = data.students.filter(function (s) {
       if (cls && className(s) !== cls) return false;
+      if (needTeacher && !String(s.teacher || '').trim()) return false;
       if (!q) return true;
       return [s.firstName, s.lastName, s.grade, s.teacher, s.code, s.studentId].concat(s.contacts.map(function (c) { return c.email; }))
         .join(' ').toLowerCase().indexOf(q) >= 0;
@@ -389,6 +391,11 @@
 
   $('student-search').oninput = filterStudents;
   $('student-class').onchange = filterStudents;
+  try { $('student-has-teacher').checked = localStorage.getItem('readathon.studentHasTeacher') === '1'; } catch (e) { /* storage blocked */ }
+  $('student-has-teacher').onchange = function () {
+    try { localStorage.setItem('readathon.studentHasTeacher', $('student-has-teacher').checked ? '1' : ''); } catch (e) { /* storage blocked */ }
+    filterStudents();
+  };
   // Remembered on this browser, so the slips print in the same order next time.
   try { $('student-sort').value = localStorage.getItem('readathon.studentSort') || ''; } catch (e) { /* storage blocked */ }
   $('student-sort').onchange = function () {
