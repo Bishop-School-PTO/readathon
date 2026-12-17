@@ -11,6 +11,7 @@ module.exports = defineConfig({
     command: 'node dev/server.js',
     port: PORT,
     reuseExistingServer: false,
-    env: { PORT: String(PORT), DEV_DATA: ':memory:', DEV_TODAY: '2026-10-09', DEV_ADMINS: 'organizer@example.com' },
+    env: { PORT: String(PORT), DEV_DATA: ':memory:', DEV_TODAY: '2026-10-09', DEV_ADMINS: 'organizer@example.com',
+      DEV_ROSTER_URL: 'https://example.com/roster-sheet', DEV_DATA_URL: 'https://example.com/data-sheet' },
   },
 });

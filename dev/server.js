@@ -50,6 +50,10 @@ const env = {
 };
 
 const store = createFileStore(DATA === ':memory:' ? null : DATA, buildRoster(), ADMINS);
+// Local dev has no spreadsheets; set these to show the admin page's spreadsheet links.
+if (process.env.DEV_ROSTER_URL || process.env.DEV_DATA_URL) {
+  store.spreadsheetUrls = () => ({ roster: process.env.DEV_ROSTER_URL || '', data: process.env.DEV_DATA_URL || '' });
+}
 seedIfEmpty();
 
 const TYPES = {

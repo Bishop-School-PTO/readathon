@@ -877,6 +877,8 @@ var ACTIONS = {
         syncError: str(getStatusValue(ctx, 'donationsSyncError')),
       },
       today: ctx.env.today(),
+      // Links for organizers, who can already open these files ({roster, data}; null in local dev).
+      spreadsheets: ctx.store.spreadsheetUrls ? ctx.store.spreadsheetUrls() : null,
       students: students,
       classes: classes,
       unlinked: students.filter(function (x) { return !x.token; }).length,
@@ -960,12 +962,17 @@ var ACTIONS = {
    * would use (kind 'links', optionally for one studentId, or 'weekly') and
    * how many Google still allows today.
    */
+  /**
+   * What a bulk send would do: counts, every recipient, and the exact email one
+   * of them would get (`sampleEmail`, or the first). Sends and writes nothing.
+   */
   'admin.previewEmails': function (ctx, req) {
     requireAdmin(ctx, req);
-    var out = { emails: 0, students: 0, quotaLeft: emailQuotaLeft(ctx) };
+    var out = { emails: 0, students: 0, quotaLeft: emailQuotaLeft(ctx), recipients: [], sample: null };
     var groups;
+    var plan = null;
     if (req.kind === 'weekly') {
-      var plan = planWeekly(ctx);
+      plan = planWeekly(ctx);
       if (plan.skipped) { out.skipped = plan.skipped; return out; }
       groups = plan.groups;
     } else {
@@ -975,6 +982,18 @@ var ACTIONS = {
     groups.forEach(function (g) { g.items.forEach(function (it) { students[it.studentId] = true; }); });
     out.emails = groups.length;
     out.students = Object.keys(students).length;
+    out.recipients = groups.map(function (g) { return g.email; });
+    var want = normEmail(req.sampleEmail);
+    var g = groups.filter(function (x) { return x.email === want; })[0] || groups[0];
+    if (g) {
+      // Unsubscribe keys are created on the first real send; until then the preview shows a placeholder.
+      g = { email: g.email, items: g.items.map(function (it) {
+        return Object.assign({}, it, { unsubscribeKey: it.unsubscribeKey || 'preview' });
+      }) };
+      var s = getSettings(ctx);
+      var msg = plan ? weeklyMessage(ctx, s, plan, g) : linksMessage(s, g);
+      out.sample = { to: msg.to, subject: msg.subject, body: msg.body, htmlBody: msg.htmlBody };
+    }
     return out;
   },
 
@@ -1212,8 +1231,7 @@ function deliverLinks(ctx, items) {
   var remaining = 0;
   groupByEmail(items).forEach(function (g) {
     if (!m.canSend() || Date.now() - started > SEND_TIME_LIMIT_MS) { remaining++; return; }
-    var msg = linksEmail(s, g.items);
-    msg.to = g.email;
+    var msg = linksMessage(s, g);
     if (m.send(msg)) { sent = sent.concat(g.items); sentEmails++; } else { failed.push(g.email); }
   });
   markContacts(ctx, sent, 'linksSentAt', ctx.env.now());
@@ -1278,6 +1296,13 @@ function toText(blocks) {
 }
 
 /** The links email for one address, covering each of its students in `items`. */
+/** The links email for one address group ({email, items}). */
+function linksMessage(settings, g) {
+  var msg = linksEmail(settings, g.items);
+  msg.to = g.email;
+  return msg;
+}
+
 function linksEmail(settings, items) {
   var dates = readathonDates(settings);
   var fullNames = items.map(function (it) { return (it.student.firstName + ' ' + it.student.lastName).trim(); });
@@ -1412,6 +1437,17 @@ function planWeekly(ctx) {
   return { final: final, today: today, groups: groupByEmail(items) };
 }
 
+/** The weekly email for one address group ({email, items}) of a planWeekly() plan. */
+function weeklyMessage(ctx, s, plan, g) {
+  var entries = g.items.map(function (it) {
+    return { student: it.student, rec: it.rec, stats: weeklyStats(ctx, it.studentId, plan.today),
+      goalMinutes: prefsOf(it.rec, s).goalMinutes };
+  });
+  var msg = weeklyEmail(s, entries, g.items[0].unsubscribeKey, plan.final);
+  msg.to = g.email;
+  return msg;
+}
+
 /**
  * Sends one weekly progress email per subscribed address, covering every
  * student it follows (see planWeekly). Returns {sent, failed, remaining,
@@ -1432,12 +1468,7 @@ function runWeeklyUpdates(ctx) {
   var remaining = 0;
   plan.groups.forEach(function (g) {
     if (!m.canSend() || Date.now() - started > SEND_TIME_LIMIT_MS) { remaining++; return; }
-    var entries = g.items.map(function (it) {
-      return { student: it.student, rec: it.rec, stats: weeklyStats(ctx, it.studentId, plan.today),
-        goalMinutes: prefsOf(it.rec, s).goalMinutes };
-    });
-    var msg = weeklyEmail(s, entries, g.items[0].unsubscribeKey, plan.final);
-    msg.to = g.email;
+    var msg = weeklyMessage(ctx, s, plan, g);
     if (m.send(msg)) { sent = sent.concat(g.items); sentEmails++; } else { failed.push(g.email); }
   });
   markContacts(ctx, sent, 'lastUpdateSentAt', plan.today);

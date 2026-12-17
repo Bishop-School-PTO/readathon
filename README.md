@@ -84,7 +84,7 @@ The execution log at the bottom of the editor shows the spreadsheet URLs. These 
 
 ### 2. Set up "Sign in with Google" for organizers
 
-Organizers sign in to `/admin` with Google. **Anyone who can edit the Readathon Data spreadsheet is an organizer.** To add an organizer, share the sheet with them as an editor; to remove one, unshare it. Changes take effect within 5 minutes.
+Organizers sign in to `/admin` with Google. The top of `/admin` links to the roster and data spreadsheets. **Anyone who can edit the Readathon Data spreadsheet is an organizer.** To add an organizer, share the sheet with them as an editor; to remove one, unshare it. Changes take effect within 5 minutes.
 
 To create the sign-in client (once, in the same Google account):
 
@@ -134,7 +134,7 @@ Google's login isn't required for students or donors: the web app runs as you, a
 1. Fill in the roster. In `/admin`: set the dates, title and goal under **Settings**, then click **Sync roster** under **Students & links**. Sync again whenever students are added.
 2. Give each student their private log link via **Download CSV** (e.g. for a mail merge to families) or **Print link slips**.
 3. Set up donations (see **Donations with Stripe**). The **Overview** tab says whether donate buttons use a test-mode or live link.
-4. Collect family emails. Families can add them on the student's page, organizers can add them under **Students & links → Add emails**, or you can paste `studentId, email` rows (plus `TRUE` in `weeklyUpdates` for opted-in addresses) straight into the **Contacts** tab and then click **Email links to families**. That sends the links to every address that hasn't been sent them yet.
+4. Collect family emails. Families can add them on the student's page, organizers can add them under **Students & links → Add emails**, or you can paste `studentId, email` rows (plus `TRUE` in `weeklyUpdates` for opted-in addresses) straight into the **Contacts** tab and then click **Email links to families** (under Settings → Family emails). That sends the links to every address that hasn't been sent them yet.
 5. When the readathon ends, tick **Lock reading logs** so totals stop changing.
 
 ## Family emails
@@ -142,7 +142,7 @@ Google's login isn't required for students or donors: the web app runs as you, a
 - Each student can have up to 5 addresses. When an address is added, it's emailed the student's private log link and donation link. Bulk sends group by address: a parent listed for two children gets one email with both children's links. The student page can trigger at most 10 of these emails per student per day. Organizers can resend them, for example after **New log link**.
 - **Weekly updates** go to opted-in addresses on Sundays. Each email covers every student that address follows: minutes this week and in total, goal progress, and books finished. An address that already got an update in the last 5 days is skipped, so **Send this week's updates now** (under Settings) and the trigger won't double-send. Updates start once the start date has passed. After the end date, each address gets one final summary. Turn updates off under Settings.
 - Every weekly email has an unsubscribe link (`/unsubscribe.html?k=…`). It stops weekly updates for that address for all the students it follows.
-- Before **Email links to families**, **Resend links to all** and **Send this week's updates now**, `/admin` shows how many emails will go out and how many Google still allows today, and asks to confirm. **Emails left today** also appears under Students & links and Settings.
+- Before **Email links to families**, **Resend links to all** and **Send this week's updates now**, `/admin` shows a preview: how many emails will go out, how many Google still allows today, every recipient, and the exact email any recipient you pick will get. Nothing is sent until you click **Send**. **Emails left today** also appears under Students & links and Settings.
 - Emails come from the Google account that deployed the script, named after the readathon title. Set a **reply-to** under Settings if replies should go somewhere else. It must be an `@bishopschoolpto.com` address. Google limits how many emails a script can send each day: about **100 recipients for a Gmail account** and 1,500 for Google Workspace. A weekly run that hits Apps Script's 6-minute limit continues on its own a few minutes later. Addresses skipped because the quota ran out get their update when you click **Send this week's updates now** the next day, or at the next Sunday run. If you have more families than that, deploy from a Workspace account.
 - Locally, nothing is sent. Emails are printed to the console and can be read at `http://localhost:8082/dev/outbox`.
 

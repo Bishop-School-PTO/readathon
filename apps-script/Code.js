@@ -173,6 +173,14 @@ function createSheetsStore() {
         sh.getRange(2, 1, rows.length, rows[0].length).setValues(rows.map(function (r) { return r.map(toCell); }));
       }
     },
+    // The spreadsheets' own URLs, as Google reports them.
+    spreadsheetUrls: function () {
+      var rosterId = props.getProperty('ROSTER_SPREADSHEET_ID');
+      return {
+        roster: rosterId ? SpreadsheetApp.openById(rosterId).getUrl() : '',
+        data: data().getUrl(),
+      };
+    },
     readRoster: function () {
       var id = props.getProperty('ROSTER_SPREADSHEET_ID');
       if (!id) throw new ApiError('ROSTER_SPREADSHEET_ID is not set. Run setup() in Apps Script.', 500);

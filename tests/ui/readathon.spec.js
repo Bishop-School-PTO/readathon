@@ -252,9 +252,7 @@ test('family emails get the links, organizers resend them, and weekly updates ca
   expect(mail.map((m) => m.to).sort()).toEqual(['dad@example.com', 'mom@example.com']);
   expect(mail[0].body).toContain('/d/' + s.code);
 
-  // Organizer sees the emails and resends the links, confirming the count first.
-  const dialogs = [];
-  page.on('dialog', (d) => { dialogs.push(d.message()); d.accept(); });
+  // Organizer sees the emails and resends the links, after a preview of what goes out.
   await page.goto('/admin');
   await page.getByLabel('Email', { exact: true }).fill('organizer@example.com');
   await page.getByRole('button', { name: 'Sign in' }).click();
@@ -265,19 +263,40 @@ test('family emails get the links, organizers resend them, and weekly updates ca
   await page.getByRole('button', { name: 'Emails (2)' }).click();
   await expect(page.getByLabel('Family email 1', { exact: true })).toHaveValue('mom@example.com');
   await page.getByRole('button', { name: 'Resend links to all' }).click();
+  const preview = page.getByRole('dialog', { name: 'Preview link emails' });
+  await expect(preview).toBeVisible();
+  await expect(preview.locator('#ep-summary')).toHaveText('2 email(s) to the families of 1 student(s).');
+  await expect(preview.locator('#ep-quota')).toHaveText(/^Emails left today: \d+\.$/);
+  await expect(preview.locator('#ep-pick option')).toHaveText(['mom@example.com', 'dad@example.com']);
+  await expect(preview.locator('#ep-subject')).toContainText('links');
+  await expect(preview.frameLocator('#ep-frame').locator('body')).toContainText('/s/' + s.token);
+  await preview.getByLabel('Preview the email for').selectOption('dad@example.com');
+  await expect(preview.getByLabel('Preview the email for')).toHaveValue('dad@example.com');
+  // Cancel sends nothing.
+  await preview.getByRole('button', { name: 'Cancel' }).click();
+  await expect(preview).toBeHidden();
+  expect((await outbox()).length).toBe(2);
+  await page.getByRole('button', { name: 'Resend links to all' }).click();
+  await preview.getByRole('button', { name: 'Send 2 email(s)' }).click();
   await expect(page.locator('.contacts-editor .status')).toHaveText('2 email(s) sent.');
-  expect(dialogs.pop()).toMatch(/^Send 2 email\(s\) to the families of 1 student\(s\)\?\n\nEmails left today: \d+\.$/);
   expect((await outbox()).length).toBe(4);
 
-  // Bulk send: everyone with an address already has their links.
+  // The bulk links button lives under Settings, next to the weekly updates.
+  await expect(page.locator('[data-panel=students]').getByRole('button', { name: 'Email links to families' })).toHaveCount(0);
+  await page.getByRole('tab', { name: 'Settings' }).click();
+  await expect(page.getByRole('link', { name: 'Open roster spreadsheet ↗' })).toHaveAttribute('href', 'https://example.com/roster-sheet');
+  await expect(page.getByRole('link', { name: 'Open data spreadsheet ↗' })).toHaveAttribute('href', 'https://example.com/data-sheet');
+  // Everyone with an address already has their links.
   await page.getByRole('button', { name: 'Email links to families' }).click();
-  await expect(page.locator('#sync-notice')).toContainText('Nothing to send');
+  await expect(page.locator('#links-status')).toContainText('Nothing to send');
 
   // The weekly update's unsubscribe link (dev seed: the readathon is under way).
-  await page.getByRole('tab', { name: 'Settings' }).click();
   await page.getByRole('button', { name: "Send this week's updates now" }).click();
+  const weekly = page.getByRole('dialog', { name: "Preview this week's updates" });
+  await expect(weekly.locator('#ep-summary')).toHaveText(/^\d+ email\(s\) to the families of \d+ student\(s\)\.$/);
+  await expect(weekly.frameLocator('#ep-frame').locator('body')).toContainText('Unsubscribe');
+  await weekly.getByRole('button', { name: /^Send \d+ email\(s\)$/ }).click();
   await expect(page.locator('#weekly-status')).toContainText('email(s) sent');
-  expect(dialogs.pop()).toMatch(/^Send \d+ email\(s\) to the families of \d+ student\(s\)\?/);
   mail = (await outbox()).find((m) => m.to === 'mom@example.com' && /this week/.test(m.subject));
   const link = /(\/unsubscribe\.html\?k=\w+)/.exec(mail.body)[1];
   await page.goto(link);

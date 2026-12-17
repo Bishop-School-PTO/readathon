@@ -526,18 +526,28 @@ test('links emails: one per address, listing every student that address follows'
   add(c, [{ email: 'other@example.com' }]);
 
   const preview = ok('admin.previewEmails', { ...ADMIN, kind: 'links' });
-  assert.deepStrictEqual(preview, { emails: 3, students: 3, quotaLeft: 100 });
+  assert.deepStrictEqual([preview.emails, preview.students, preview.quotaLeft], [3, 3, 100]);
+  assert.deepStrictEqual(preview.recipients, ['parent@example.com', 'grandma@example.com', 'other@example.com']);
+  assert.strictEqual(preview.sample.to, 'parent@example.com');
+  assert.strictEqual(preview.sample.subject, 'Avery and Jordan\'s Bishop Readathon links');
+  assert.ok(preview.sample.htmlBody.includes('/s/' + a.token));
+  const other = ok('admin.previewEmails', { ...ADMIN, kind: 'links', sampleEmail: 'OTHER@example.com' }).sample;
+  assert.strictEqual(other.to, 'other@example.com');
+  assert.ok(other.body.includes('/s/' + c.token));
+  assert.strictEqual(outbox.length, 0); // previews send nothing
   const r = ok('admin.emailLinks', ADMIN);
   assert.strictEqual(r.sent, 3);
   assert.strictEqual(r.quotaLeft, 97);
   const mail = outbox.find((m) => m.to === 'parent@example.com');
+  assert.strictEqual(mail.htmlBody, preview.sample.htmlBody.replace(/k=preview/, mail.htmlBody.match(/k=\w+/)[0])); // the preview is the real email
   assert.strictEqual(mail.subject, 'Avery and Jordan\'s Bishop Readathon links');
   assert.match(mail.body, /contact for Avery Example and Jordan Sample/);
   assert.ok(mail.body.includes('/s/' + a.token) && mail.body.includes('/s/' + b.token));
   assert.ok(mail.body.includes('/d/' + a.code) && mail.body.includes('/d/' + b.code));
   assert.match(mail.body, /weekly update on Avery's reading/); // only Avery's contact row is subscribed
   assert.ok(ok('admin.overview', ADMIN).students.every((s) => s.contacts.every((x) => x.linksSentAt)));
-  assert.deepStrictEqual(ok('admin.previewEmails', { ...ADMIN, kind: 'links' }), { emails: 0, students: 0, quotaLeft: 97 });
+  const none = ok('admin.previewEmails', { ...ADMIN, kind: 'links' });
+  assert.deepStrictEqual([none.emails, none.students, none.quotaLeft, none.sample], [0, 0, 97, null]);
   assert.strictEqual(ok('admin.previewEmails', { ...ADMIN, kind: 'links', studentId: a.studentId }).emails, 2); // resend
 });
 
@@ -555,7 +565,11 @@ test('bulk sends stop at the daily quota and pick up the rest later', () => {
   assert.deepStrictEqual([r.sent, r.remaining], [1, 0]);
   assert.deepStrictEqual(outbox.map((m) => m.to), ['fam0@example.com', 'fam1@example.com', 'fam2@example.com']);
 
-  assert.deepStrictEqual(ok('admin.previewEmails', { ...ADMIN, kind: 'weekly' }), { emails: 3, students: 3, quotaLeft: 7 });
+  const weekly = ok('admin.previewEmails', { ...ADMIN, kind: 'weekly' });
+  assert.deepStrictEqual([weekly.emails, weekly.students, weekly.quotaLeft], [3, 3, 7]);
+  assert.strictEqual(weekly.sample.to, 'fam0@example.com');
+  assert.match(weekly.sample.subject, /reading this week/);
+  assert.match(weekly.sample.body, /Unsubscribe: .*unsubscribe\.html\?k=\w+/);
   env.quota = outbox.length + 1;
   r = ok('admin.sendWeeklyUpdates', ADMIN);
   assert.deepStrictEqual([r.sent, r.remaining, r.quotaLeft], [1, 2, 0]);
@@ -565,6 +579,14 @@ test('bulk sends stop at the daily quota and pick up the rest later', () => {
   assert.match(ok('admin.previewEmails', { ...ADMIN, kind: 'weekly' }).skipped, /turned off/);
 });
 
+
+test('organizers get links to the roster and data spreadsheets when the store knows them', () => {
+  const { store, ok } = setup();
+  assert.strictEqual(ok('admin.overview', ADMIN).spreadsheets, null);
+  const urls = { roster: 'https://example.com/roster', data: 'https://example.com/data' };
+  store.spreadsheetUrls = () => urls;
+  assert.deepStrictEqual(ok('admin.overview', ADMIN).spreadsheets, urls);
+});
 
 test('groups without a teacher are left off the class leaderboards', () => {
   const roster = { ...ROSTER, rows: [...ROSTER.rows, [4, 'Casey', 'Nobody', '5', '']] };

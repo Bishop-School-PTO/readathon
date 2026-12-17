@@ -98,10 +98,20 @@
   async function load() {
     data = await adminApi('admin.overview');
     $('site-title').textContent = data.settings.readathonTitle;
+    renderSheetLinks();
     renderOverview();
     renderStudents();
     renderSettings();
     renderQuota();
+  }
+
+  function renderSheetLinks() {
+    var sheets = data.spreadsheets || {};
+    var links = [['roster', 'Open roster spreadsheet ↗'], ['data', 'Open data spreadsheet ↗']].filter(function (l) { return sheets[l[0]]; });
+    $('sheet-links').hidden = !links.length;
+    $('sheet-links').innerHTML = links.map(function (l) {
+      return '<a target="_blank" rel="noopener" href="' + RA.esc(sheets[l[0]]) + '">' + RA.esc(l[1]) + '</a>';
+    }).join('');
   }
 
   // --- Tabs ----------------------------------------------------------------
@@ -334,7 +344,10 @@
     });
   }
 
-  /** Asks the server how many emails a bulk send would use, then asks the organizer. Returns true to go ahead. */
+  /**
+   * Asks the server what a send would do, then shows the organizer a preview: how many emails,
+   * every recipient, and the exact email any one of them gets. Resolves true to go ahead.
+   */
   async function confirmSend(params, statusEl) {
     var p;
     try {
@@ -348,15 +361,51 @@
       setStatus(statusEl, p.skipped || 'Nothing to send: everyone has already been emailed.', true);
       return false;
     }
-    var msg = 'Send ' + RA.fmt(p.emails) + ' email(s) to the families of ' + RA.fmt(p.students) + ' student(s)?';
+    setStatus(statusEl, '', true);
+    return showPreview(params, p);
+  }
+
+  function showPreview(params, p) {
+    var dlg = $('email-preview');
+    $('ep-title').textContent = params.kind === 'weekly' ? 'Preview this week\'s updates' : 'Preview link emails';
+    $('ep-summary').textContent = RA.fmt(p.emails) + ' email(s) to the families of ' + RA.fmt(p.students) + ' student(s).';
+    var quota = '';
     if (p.quotaLeft !== null) {
-      msg += '\n\nEmails left today: ' + RA.fmt(p.quotaLeft) + '.';
+      quota = 'Emails left today: ' + RA.fmt(p.quotaLeft) + '.';
       if (p.emails > p.quotaLeft) {
-        msg += ' Only ' + RA.fmt(p.quotaLeft) + ' can go out today. Run this again tomorrow to send the rest; ' +
+        quota += ' Only ' + RA.fmt(p.quotaLeft) + ' can go out today. Run this again tomorrow to send the rest; ' +
           'families who already got theirs are skipped.';
       }
     }
-    return window.confirm(msg);
+    $('ep-quota').textContent = quota;
+    $('ep-quota').className = 'small' + (p.quotaLeft !== null && p.emails > p.quotaLeft ? ' status err' : ' muted');
+    var pick = $('ep-pick');
+    pick.innerHTML = p.recipients.map(function (e) { return '<option>' + RA.esc(e) + '</option>'; }).join('');
+    showSample(p.sample);
+    pick.onchange = async function () {
+      var email = pick.value;
+      try {
+        var q = await adminApi('admin.previewEmails', Object.assign({}, params, { sampleEmail: email }));
+        if (pick.value === email && q.sample) showSample(q.sample);
+      } catch (err) {
+        $('ep-subject').textContent = err.message;
+      }
+    };
+    $('ep-send').textContent = 'Send ' + RA.fmt(p.emails) + ' email(s)';
+    dlg.returnValue = '';
+    dlg.showModal();
+    return new Promise(function (resolve) {
+      dlg.addEventListener('close', function () { resolve(dlg.returnValue === 'send'); }, { once: true });
+    });
+  }
+
+  function showSample(sample) {
+    if (!sample) return;
+    $('ep-pick').value = sample.to;
+    $('ep-subject').textContent = sample.subject;
+    // Sandboxed (no scripts); links open in a new tab.
+    $('ep-frame').setAttribute('sandbox', 'allow-popups allow-popups-to-escape-sandbox');
+    $('ep-frame').srcdoc = '<!doctype html><meta charset="utf-8"><base target="_blank"><body style="margin:12px;background:#fff">' + sample.htmlBody;
   }
 
   function sendSummary(r) {
@@ -369,20 +418,18 @@
 
   $('email-links').onclick = async function () {
     var btn = $('email-links');
-    var notice = document.createElement('p');
-    $('sync-notice').innerHTML = '';
-    $('sync-notice').appendChild(notice);
-    if (!await confirmSend({ kind: 'links' }, notice)) return;
+    var status = $('links-status');
+    if (!await confirmSend({ kind: 'links' }, status)) return;
     btn.disabled = true;
     btn.textContent = 'Sending…';
     try {
       var r = await adminApi('admin.emailLinks');
       await load();
       renderQuota(r.quotaLeft);
-      $('sync-notice').innerHTML = '<div class="notice" style="margin:1rem 0 0">' +
-        RA.esc(r.sent || r.failed.length || r.remaining ? sendSummary(r).trim() : 'Every family email has already been sent its links.') + '</div>';
+      setStatus(status, r.sent || r.failed.length || r.remaining ? sendSummary(r).trim() : 'Every family email has already been sent its links.',
+        !r.failed.length && !r.remaining);
     } catch (err) {
-      $('sync-notice').innerHTML = '<div class="notice error" style="margin:1rem 0 0">' + RA.esc(err.message) + '</div>';
+      setStatus(status, err.message, false);
     } finally {
       btn.disabled = false;
       btn.textContent = 'Email links to families';
@@ -428,7 +475,7 @@
       await load();
       $('sync-notice').innerHTML = '<div class="notice" style="margin:1rem 0 0">Roster synced: ' + r.total + ' students, ' +
         r.created + ' new link(s) created' +
-        (r.reissued ? ', ' + r.reissued + ' old long log link(s) replaced with short ones (the old links no longer work; click <strong>Email links to families</strong> to send the new ones)' : '') +
+        (r.reissued ? ', ' + r.reissued + ' old long log link(s) replaced with short ones (the old links no longer work; use <strong>Settings → Email links to families</strong> to send the new ones)' : '') +
         (r.orphaned ? ', ' + r.orphaned + ' student(s) no longer in the roster (their data is kept)' : '') + '.</div>';
     } catch (err) {
       $('sync-notice').innerHTML = '<div class="notice error" style="margin:1rem 0 0">' + RA.esc(err.message) + '</div>';
