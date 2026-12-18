@@ -580,6 +580,32 @@ test('bulk sends stop at the daily quota and pick up the rest later', () => {
 });
 
 
+test('previews: unsaved new addresses, and samples when nobody is due an email', () => {
+  const { ok, students, outbox } = setup();
+  const [a] = students;
+  // Nothing on file: a placeholder family, never a real send.
+  let p = ok('admin.previewEmails', { ...ADMIN, kind: 'links', anySample: true });
+  assert.deepStrictEqual([p.emails, p.sampleOnly, p.recipients], [0, true, ['family@example.com']]);
+  assert.ok(p.sample.body.includes('/s/' + a.token));
+  assert.strictEqual(ok('admin.previewEmails', { ...ADMIN, kind: 'links' }).sample, null); // without anySample, as before
+
+  // What saving would send: only the addresses that are new, nothing saved.
+  ok('admin.setContacts', { ...ADMIN, studentId: a.studentId, sendLinks: false, contacts: [{ email: 'mom@example.com' }] });
+  p = ok('admin.previewEmails', { ...ADMIN, kind: 'links', studentId: a.studentId,
+    contacts: [{ email: 'mom@example.com' }, { email: 'Dad@Example.com' }] });
+  assert.deepStrictEqual([p.emails, p.recipients, p.sample.to], [1, ['dad@example.com'], 'dad@example.com']);
+  assert.deepStrictEqual(ok('admin.overview', ADMIN).students[0].contacts.map((c) => c.email), ['mom@example.com']);
+
+  // Weekly updates turned off: still previewable on request.
+  ok('admin.emailLinks', ADMIN);
+  ok('admin.saveSettings', { ...ADMIN, settings: { weeklyUpdatesEnabled: false } });
+  p = ok('admin.previewEmails', { ...ADMIN, kind: 'weekly', anySample: true });
+  assert.match(p.skipped, /turned off/);
+  assert.deepStrictEqual([p.emails, p.sampleOnly, p.sample.to], [0, true, 'mom@example.com']);
+  assert.match(p.sample.subject, /reading this week/);
+  assert.strictEqual(outbox.length, 1); // only the real links send above
+});
+
 test('organizers get links to the roster and data spreadsheets when the store knows them', () => {
   const { store, ok } = setup();
   assert.strictEqual(ok('admin.overview', ADMIN).spreadsheets, null);

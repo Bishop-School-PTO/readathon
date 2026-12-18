@@ -304,6 +304,20 @@
       var contacts = Array.prototype.map.call(td.querySelectorAll('.contact-row'), function (r) {
         return { email: r.querySelector('input[type=email]').value.trim(), weeklyUpdates: r.querySelector('input[type=checkbox]').checked };
       });
+      if (form.elements.sendLinks.checked) {
+        // Show what the new addresses will get before saving sends it.
+        var p;
+        try {
+          p = await adminApi('admin.previewEmails', { kind: 'links', studentId: s.studentId, contacts: contacts });
+        } catch (err) {
+          return setStatus(status, err.message, false);
+        }
+        renderQuota(p.quotaLeft);
+        if (p.emails && !await showPreview({ kind: 'links', studentId: s.studentId, contacts: contacts }, p,
+          { sendLabel: 'Save and send ' + RA.fmt(p.emails) + ' email(s)' })) {
+          return setStatus(status, 'Not saved.', false);
+        }
+      }
       try {
         var r = await adminApi('admin.setContacts', { studentId: s.studentId, contacts: contacts, sendLinks: form.elements.sendLinks.checked });
         s.contacts = r.contacts;
@@ -365,10 +379,19 @@
     return showPreview(params, p);
   }
 
-  function showPreview(params, p) {
+  /**
+   * Shows the preview dialog. Resolves true if the organizer clicks Send.
+   * opts.previewOnly: just a look (no Send button); opts.sendLabel: the Send button's text.
+   */
+  function showPreview(params, p, opts) {
+    opts = opts || {};
     var dlg = $('email-preview');
     $('ep-title').textContent = params.kind === 'weekly' ? 'Preview this week\'s updates' : 'Preview link emails';
-    $('ep-summary').textContent = RA.fmt(p.emails) + ' email(s) to the families of ' + RA.fmt(p.students) + ' student(s).';
+    var summary = p.emails ? RA.fmt(p.emails) + ' email(s) ' + (opts.previewOnly ? 'would go out now ' : '') +
+      'to the families of ' + RA.fmt(p.students) + ' student(s).' : (p.skipped || 'Nobody is due one right now.');
+    if (p.sampleOnly) summary += ' Showing a sample' + (p.recipients[0] === 'family@example.com' ? ' (no family emails on file yet).' : ' for families on file.');
+    if (opts.previewOnly) summary += ' Nothing is sent from this preview.';
+    $('ep-summary').textContent = summary;
     var quota = '';
     if (p.quotaLeft !== null) {
       quota = 'Emails left today: ' + RA.fmt(p.quotaLeft) + '.';
@@ -391,7 +414,9 @@
         $('ep-subject').textContent = err.message;
       }
     };
-    $('ep-send').textContent = 'Send ' + RA.fmt(p.emails) + ' email(s)';
+    $('ep-send').textContent = opts.sendLabel || 'Send ' + RA.fmt(p.emails) + ' email(s)';
+    $('ep-send').hidden = !!opts.previewOnly;
+    $('ep-cancel').textContent = opts.previewOnly ? 'Close' : 'Cancel';
     dlg.returnValue = '';
     dlg.showModal();
     return new Promise(function (resolve) {
@@ -415,6 +440,22 @@
     if (r.remaining) parts.push(r.remaining + ' not sent yet (daily email limit or time limit reached; try again later)');
     return parts.length ? ' ' + parts.join('; ') + '.' : '';
   }
+
+  /** The Settings "Preview" buttons: always show a sample, never send. */
+  async function previewOnly(kind, statusEl) {
+    var params = { kind: kind, anySample: true };
+    try {
+      var p = await adminApi('admin.previewEmails', params);
+      renderQuota(p.quotaLeft);
+      if (!p.sample) return setStatus(statusEl, 'Nothing to preview yet: sync the roster first.', false);
+      setStatus(statusEl, '', true);
+      await showPreview(params, p, { previewOnly: true });
+    } catch (err) {
+      setStatus(statusEl, err.message, false);
+    }
+  }
+  $('preview-links').onclick = function () { previewOnly('links', $('links-status')); };
+  $('preview-weekly').onclick = function () { previewOnly('weekly', $('weekly-status')); };
 
   $('email-links').onclick = async function () {
     var btn = $('email-links');

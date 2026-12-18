@@ -281,6 +281,20 @@ test('family emails get the links, organizers resend them, and weekly updates ca
   await expect(page.locator('.contacts-editor .status')).toHaveText('2 email(s) sent.');
   expect((await outbox()).length).toBe(4);
 
+  // Saving a new address previews what it will get first; cancelling saves nothing.
+  await page.getByLabel('Family email 3', { exact: true }).fill('aunt@example.com');
+  await page.getByRole('button', { name: 'Save emails' }).click();
+  await expect(preview.locator('#ep-summary')).toHaveText('1 email(s) to the families of 1 student(s).');
+  await expect(preview.locator('#ep-pick option')).toHaveText(['aunt@example.com']);
+  await expect(preview.frameLocator('#ep-frame').locator('body')).toContainText('/s/' + s.token);
+  await preview.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.locator('.contacts-editor .status')).toHaveText('Not saved.');
+  expect((await outbox()).length).toBe(4);
+  await page.getByRole('button', { name: 'Save emails' }).click();
+  await preview.getByRole('button', { name: 'Save and send 1 email(s)' }).click();
+  await expect(page.locator('.contacts-editor .status')).toContainText('Saved ✓');
+  expect((await outbox()).map((m) => m.to)).toContain('aunt@example.com');
+
   // The bulk links button lives under Settings, next to the weekly updates.
   await expect(page.locator('[data-panel=students]').getByRole('button', { name: 'Email links to families' })).toHaveCount(0);
   await page.getByRole('tab', { name: 'Settings' }).click();
@@ -289,6 +303,16 @@ test('family emails get the links, organizers resend them, and weekly updates ca
   // Everyone with an address already has their links.
   await page.getByRole('button', { name: 'Email links to families' }).click();
   await expect(page.locator('#links-status')).toContainText('Nothing to send');
+  // ...but Preview still shows what the email looks like, without a way to send.
+  await page.locator('#preview-links').click();
+  await expect(preview.locator('#ep-summary')).toHaveText('Nobody is due one right now. Showing a sample for families on file. Nothing is sent from this preview.');
+  await expect(preview.locator('#ep-subject')).toContainText('links');
+  await expect(preview.getByRole('button', { name: /^Send/ })).toBeHidden();
+  await preview.getByRole('button', { name: 'Close' }).click();
+  await page.locator('#preview-weekly').click();
+  const weeklyPreview = page.getByRole('dialog', { name: "Preview this week's updates" });
+  await expect(weeklyPreview.locator('#ep-summary')).toHaveText(/would go out now .*Nothing is sent from this preview\.$/);
+  await weeklyPreview.getByRole('button', { name: 'Close' }).click();
 
   // The weekly update's unsubscribe link (dev seed: the readathon is under way).
   await page.getByRole('button', { name: "Send this week's updates now" }).click();

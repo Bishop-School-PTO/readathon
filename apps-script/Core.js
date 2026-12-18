@@ -963,18 +963,33 @@ var ACTIONS = {
    * how many Google still allows today.
    */
   /**
-   * What a bulk send would do: counts, every recipient, and the exact email one
-   * of them would get (`sampleEmail`, or the first). Sends and writes nothing.
+   * What a send would do: counts, every recipient, and the exact email one of
+   * them would get (`sampleEmail`, or the first). Sends and writes nothing.
+   *   kind 'weekly'                     this week's updates
+   *   kind 'links'                      links to everyone not sent them yet
+   *   kind 'links', studentId           resend one student's links
+   *   kind 'links', studentId, contacts what saving these (unsaved) addresses would send to the new ones
+   * With anySample, when nobody is due an email, the sample is built for a family on file
+   * (or a placeholder address) and `sampleOnly` is set.
    */
   'admin.previewEmails': function (ctx, req) {
     requireAdmin(ctx, req);
+    var s = getSettings(ctx);
+    var weekly = req.kind === 'weekly';
     var out = { emails: 0, students: 0, quotaLeft: emailQuotaLeft(ctx), recipients: [], sample: null };
     var groups;
     var plan = null;
-    if (req.kind === 'weekly') {
+    if (weekly) {
       plan = planWeekly(ctx);
-      if (plan.skipped) { out.skipped = plan.skipped; return out; }
+      if (plan.skipped) {
+        out.skipped = plan.skipped;
+        if (!req.anySample) return out;
+        var today = ctx.env.today();
+        plan = { today: today, final: !!(s.endDate && today >= s.endDate), groups: [] };
+      }
       groups = plan.groups;
+    } else if (req.contacts) {
+      groups = groupByEmail(newContactItems(ctx, str(req.studentId), validateContacts(req.contacts)));
     } else {
       groups = groupByEmail(planLinks(ctx, str(req.studentId)));
     }
@@ -982,6 +997,10 @@ var ACTIONS = {
     groups.forEach(function (g) { g.items.forEach(function (it) { students[it.studentId] = true; }); });
     out.emails = groups.length;
     out.students = Object.keys(students).length;
+    if (!groups.length && req.anySample) {
+      groups = sampleGroups(ctx, weekly);
+      out.sampleOnly = true;
+    }
     out.recipients = groups.map(function (g) { return g.email; });
     var want = normEmail(req.sampleEmail);
     var g = groups.filter(function (x) { return x.email === want; })[0] || groups[0];
@@ -990,7 +1009,6 @@ var ACTIONS = {
       g = { email: g.email, items: g.items.map(function (it) {
         return Object.assign({}, it, { unsubscribeKey: it.unsubscribeKey || 'preview' });
       }) };
-      var s = getSettings(ctx);
       var msg = plan ? weeklyMessage(ctx, s, plan, g) : linksMessage(s, g);
       out.sample = { to: msg.to, subject: msg.subject, body: msg.body, htmlBody: msg.htmlBody };
     }
@@ -1123,6 +1141,47 @@ function saveContacts(ctx, studentId, list) {
     }
   });
   return added;
+}
+
+/** Items for the addresses in `list` that the student doesn't have yet (what saving would email). */
+function newContactItems(ctx, studentId, list) {
+  var rec = findStudentRecord(ctx, 'studentId', studentId);
+  var info = rec && str(rec.token) ? getRoster(ctx).byId[studentId] : null;
+  if (!info) return [];
+  var existing = {};
+  contactsFor(ctx, studentId).forEach(function (c) { existing[normEmail(c.email)] = true; });
+  return list.filter(function (c) { return !existing[c.email]; }).map(function (c) {
+    return { studentId: studentId, email: c.email, weeklyUpdates: c.weeklyUpdates, unsubscribeKey: '',
+      student: withCode(info, rec), rec: rec };
+  });
+}
+
+/**
+ * Address groups to preview when nobody is due an email: every family on file
+ * (for weekly updates, the subscribed ones if any), else a placeholder address
+ * for the first student with a link.
+ */
+function sampleGroups(ctx, weekly) {
+  var all = [];
+  getRoster(ctx).list.forEach(function (st) {
+    contactsFor(ctx, st.studentId).forEach(function (c) {
+      var item = contactItem(ctx, c);
+      if (item) all.push(item);
+    });
+  });
+  var subscribed = all.filter(function (it) { return it.weeklyUpdates; });
+  var items = weekly && subscribed.length ? subscribed : all;
+  if (!items.length) {
+    var roster = getRoster(ctx);
+    var rec = loadTable(ctx, 'Students').records.filter(function (r) {
+      return str(r.token) && roster.byId[str(r.studentId)];
+    })[0];
+    if (!rec) return [];
+    var id = str(rec.studentId);
+    items = [{ studentId: id, email: 'family@example.com', weeklyUpdates: true, unsubscribeKey: '',
+      student: withCode(roster.byId[id], rec), rec: rec }];
+  }
+  return groupByEmail(items);
 }
 
 /** Rows pasted straight into the Contacts tab have no unsubscribe key yet; fill them in. */

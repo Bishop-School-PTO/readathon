@@ -144,13 +144,26 @@
           <p class="muted small">Weekly updates go out Sunday evenings to family emails that opted in, plus one final summary after the end date.
             Each button below shows a preview of the emails before anything is sent.</p>
           <label class="toggle"><input type="checkbox" name="weeklyUpdatesEnabled"> Send weekly progress updates</label>
+          <details class="small muted weekly-schedule">
+            <summary>When weekly updates are sent</summary>
+            <ul>
+              <li>Every <strong>Sunday around 5pm</strong> (the Apps Script project's time zone), starting after the start date. Change the day or time under <strong>Triggers</strong> in the Apps Script editor.</li>
+              <li>Each email covers the <strong>7 days ending that day</strong>, plus running totals.</li>
+              <li>The first run on or after the end date sends a <strong>final summary</strong> instead. Updates stop a week after the end date.</li>
+              <li>An address that got an update in the last 5 days is skipped, so the trigger and the button below never double-send.</li>
+              <li><strong>Tip:</strong> if the end date is a Sunday, the final summary goes out at 5pm, before that evening's reading is logged. A weekday end date avoids this.</li>
+              <li><strong>Tip:</strong> clicking <strong>Send this week's updates now</strong> mid-week makes that Sunday's run skip those families, so their next update comes 11 days later and a few days never show as "this week" (totals stay right). Use it as a Monday catch-up, e.g. after the daily email limit held some back.</li>
+            </ul>
+          </details>
           <div class="field" style="max-width:360px"><label for="s-replyto">Reply-to address for emails (optional, must be @bishopschoolpto.com)</label><input id="s-replyto" name="emailReplyTo" type="email" placeholder="readathon@bishopschoolpto.com"></div>
           <div class="row">
             <button class="btn" type="button" id="email-links" title="Emails the links to every family email that hasn't been sent them yet">Email links to families</button>
+            <button class="btn btn-ghost btn-small" type="button" id="preview-links">Preview</button>
             <span class="status" id="links-status" role="status"></span>
           </div>
           <div class="row">
             <button class="btn" type="button" id="send-weekly">Send this week's updates now</button>
+            <button class="btn btn-ghost btn-small" type="button" id="preview-weekly">Preview</button>
             <span class="status" id="weekly-status" role="status"></span>
           </div>
           <p class="small muted quota"></p>
@@ -176,7 +189,7 @@
       <p class="small ep-subject"><b>Subject:</b> <span id="ep-subject"></span></p>
       <iframe id="ep-frame" sandbox title="Email preview"></iframe>
       <div class="row ep-actions">
-        <button class="btn" value="cancel">Cancel</button>
+        <button class="btn" value="cancel" id="ep-cancel">Cancel</button>
         <button class="btn btn-primary" value="send" id="ep-send">Send</button>
       </div>
     </form>
