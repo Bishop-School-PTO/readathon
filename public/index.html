@@ -27,6 +27,13 @@
   <script src="/js/common.js"></script>
   <script>
     (function () {
+      // Digital signage: /?display shows a full-screen, self-refreshing version for TVs.
+      if (/[?&]display(=|&|$)/.test(location.search)) {
+        var sg = document.createElement('script');
+        sg.src = '/js/signage.js';
+        document.body.appendChild(sg);
+        return;
+      }
       var app = document.getElementById('app');
       RA.api('home').then(function (d) {
         var s = d.settings;

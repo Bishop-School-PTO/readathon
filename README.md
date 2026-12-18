@@ -135,7 +135,8 @@ Google's login isn't required for students or donors: the web app runs as you, a
 2. Give each student their private log link via **Download CSV** (e.g. for a mail merge to families) or **Print link slips**.
 3. Set up donations (see **Donations with Stripe**). The **Overview** tab says whether donate buttons use a test-mode or live link.
 4. Collect family emails. Families can add them on the student's page, organizers can add them under **Students & links → Add emails**, or you can paste `studentId, email` rows (plus `TRUE` in `weeklyUpdates` for opted-in addresses) straight into the **Contacts** tab and then click **Email links to families** (under Settings → Family emails). That sends the links to every address that hasn't been sent them yet.
-5. When the readathon ends, tick **Lock reading logs** so totals stop changing.
+5. For hallway TVs or other digital signage, open **`https://readathon.bishopschoolpto.com/?display`** full screen. It shows school totals, goal progress, the class leaderboard (paging every 12 seconds when there are more than 20 classes) and minutes by grade on one screen. It needs no clicks, refreshes every 5 minutes, keeps the last numbers if the network drops, reloads itself every 6 hours to pick up site updates, and asks the browser to keep the screen awake. It fits 16:9, 4:3 and portrait screens.
+6. When the readathon ends, tick **Lock reading logs** so totals stop changing.
 
 ## Family emails
 

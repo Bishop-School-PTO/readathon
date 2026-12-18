@@ -238,6 +238,35 @@ test('home page shows school totals', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Class leaderboard' })).toBeVisible();
 });
 
+test('signage view: one full screen that pages through a long leaderboard', async ({ page }) => {
+  await page.clock.install();
+  // A school with 25 classes, to need two pages.
+  await page.route('**/api', async (route) => {
+    const j = await (await route.fetch()).json();
+    j.data.classes = Array.from({ length: 25 }, (_, i) => ({ teacher: 'Teacher ' + (i + 1), grade: '3', minutes: 1000 - i }));
+    route.fulfill({ json: j });
+  });
+  for (const [width, height] of [[1920, 1080], [1280, 720], [1024, 768], [1080, 1920]]) {
+    await page.setViewportSize({ width, height });
+    await page.goto('/?display');
+    await expect(page.locator('.sg-big')).toBeVisible();
+    await expect(page.locator('.site-header')).toHaveCount(0); // no links to click on a TV
+    await expect(page.locator('.sg-phase')).toHaveText('Day 6 of 15 · 9 days to go');
+    const fits = await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight && document.documentElement.scrollWidth <= innerWidth &&
+      [...document.querySelectorAll('.sg-panel')].every((e) => e.scrollHeight <= e.clientHeight + 1));
+    expect(fits, `fits ${width}x${height}`).toBe(true);
+  }
+  await expect(page.locator('.sg-row')).toHaveCount(20);
+  await expect(page.locator('.sg-row').first()).toContainText('Teacher 1');
+  await page.clock.runFor(13000);
+  await expect(page.locator('.sg-row')).toHaveCount(5);
+  await expect(page.locator('.sg-row').first()).toContainText('21');
+  // The normal home page is unchanged.
+  await page.goto('/');
+  await expect(page.locator('.site-header')).toBeVisible();
+  await expect(page.locator('.sg')).toHaveCount(0);
+});
+
 test('family emails get the links, organizers resend them, and weekly updates can be stopped', async ({ page, request }) => {
   const s = (await students(request))[3];
   await page.goto('/s/' + s.token);
