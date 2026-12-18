@@ -376,3 +376,9 @@ body.signage #app { max-width: none; margin: 0; padding: 0; height: 100%; }
 .email-preview .ep-test { margin-top: 1rem; padding-top: .75rem; border-top: 1px solid var(--line); }
 .email-preview .ep-test label { font-weight: 700; font-size: .9rem; display: block; margin-bottom: .3rem; }
 .email-preview iframe.is-loading { opacity: .5; }
+/* Opens at once while the preview loads: title, spinner and Cancel only. */
+.email-preview .ep-wait { display: none; }
+.email-preview.ep-is-loading .ep-wait { display: block; text-align: center; padding: 3rem 0 2rem; color: var(--muted); }
+.email-preview.ep-is-loading .ep-wait .spinner { width: 2.5rem; height: 2.5rem; border-width: 4px; }
+.email-preview.ep-is-loading form > :not(h2, .ep-wait, .ep-actions),
+.email-preview.ep-is-loading #ep-send { display: none; }

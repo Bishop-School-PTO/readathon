@@ -309,14 +309,21 @@ test('family emails get the links, organizers resend them, and weekly updates ca
   await expect(resendBtn).toHaveAttribute('aria-busy', 'true');
   await expect(resendBtn).toBeDisabled();
   await expect(resendBtn.locator('.spinner')).toBeVisible();
-  releasePreview();
-  await page.unroute('**/api');
+  // The window opens at once with a loading spinner; only Cancel shows until the preview arrives.
   const preview = page.getByRole('dialog', { name: 'Preview link emails' });
   await expect(preview).toBeVisible();
+  await expect(preview.getByText('Loading the preview…')).toBeVisible();
+  await expect(preview.locator('.ep-wait .spinner')).toBeVisible();
+  await expect(preview.getByRole('button', { name: 'Send all emails now' })).toBeHidden();
+  await expect(preview.getByRole('button', { name: 'Cancel' })).toBeVisible();
+  releasePreview();
+  await page.unroute('**/api');
+  await expect(preview.getByText('Loading the preview…')).toBeHidden();
+  await expect(preview.getByRole('button', { name: 'Send all emails now' })).toBeVisible();
   await expect(resendBtn).not.toHaveAttribute('aria-busy', 'true');
   await expect(preview.locator('#ep-summary')).toHaveText('2 email(s) to the families of 1 student(s).');
   await expect(preview.locator('#ep-quota')).toHaveText(/^Emails left today: \d+\.$/);
-  await expect(preview.locator('#ep-pick option')).toHaveText(['mom@example.com', 'dad@example.com']);
+  await expect(preview.locator('#ep-pick option')).toHaveText(['dad@example.com', 'mom@example.com']);
   await expect(preview.locator('#ep-subject')).toContainText('links');
   await expect(preview.frameLocator('#ep-frame').locator('body')).toContainText('/s/' + s.token);
   await preview.getByLabel('Preview the email for').selectOption('dad@example.com');
@@ -334,7 +341,7 @@ test('family emails get the links, organizers resend them, and weekly updates ca
   let test = (await outbox()).at(-1);
   expect(test.to).toBe('me@example.com');
   expect(test.subject).toMatch(/^\[Test\] /);
-  expect(test.body).toContain('this is the email mom@example.com would get');
+  expect(test.body).toContain('this is the email dad@example.com would get');
   // Enter in the address box sends another test instead of closing the window.
   await preview.getByLabel('Send this email as a test to').press('Enter');
   await expect(preview).toBeVisible();

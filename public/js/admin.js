@@ -323,7 +323,15 @@
         if (sendLinks) {
           // New addresses get the links email: show it first, and save + send only from the preview.
           var params = { kind: 'links', studentId: s.studentId, contacts: contacts };
-          var p = await adminApi('admin.previewEmails', params);
+          var dlg = openPreviewLoading('links');
+          var p;
+          try {
+            p = await adminApi('admin.previewEmails', params);
+          } finally {
+            if (!dlg.open) p = null; // cancelled while loading
+            else if (!p || !p.emails) dlg.close();
+          }
+          if (!p) return setStatus(status, 'Not saved.', false);
           renderQuota(p.quotaLeft);
           if (p.emails) {
             done();
@@ -384,16 +392,22 @@
    */
   async function openPreview(btn, params, statusEl, onSend) {
     var done = busy(btn, 'Loading preview…');
+    var dlg = openPreviewLoading(params.kind);
     var p;
     try {
       p = await adminApi('admin.previewEmails', Object.assign({ anySample: true }, params));
     } catch (err) {
+      if (dlg.open) dlg.close();
       return setStatus(statusEl, err.message, false);
     } finally {
       done();
     }
+    if (!dlg.open) return; // cancelled while loading
     renderQuota(p.quotaLeft);
-    if (!p.sample) return setStatus(statusEl, 'Nothing to preview yet: sync the roster first.', false);
+    if (!p.sample) {
+      dlg.close();
+      return setStatus(statusEl, 'Nothing to preview yet: sync the roster first.', false);
+    }
     setStatus(statusEl, '', true);
     await showPreview(Object.assign({ anySample: true }, params), p, { onSend: onSend });
   }
@@ -404,9 +418,24 @@
    * opts.onSend: async, does the sending; opts.sendLabel: that button's text.
    * Resolves 'sent' after a successful send, or 'cancel'.
    */
+  function previewTitle(kind) {
+    return kind === 'weekly' ? 'Preview this week\'s updates' : 'Preview link emails';
+  }
+
+  /** Opens the preview window at once with a spinner, so a slow load shows; Cancel still works. */
+  function openPreviewLoading(kind) {
+    var dlg = $('email-preview');
+    $('ep-title').textContent = previewTitle(kind);
+    setStatus($('ep-send-status'), '', true);
+    dlg.classList.add('ep-is-loading');
+    dlg.returnValue = '';
+    if (!dlg.open) dlg.showModal();
+    return dlg;
+  }
+
   function showPreview(params, p, opts) {
     var dlg = $('email-preview');
-    $('ep-title').textContent = params.kind === 'weekly' ? 'Preview this week\'s updates' : 'Preview link emails';
+    $('ep-title').textContent = previewTitle(params.kind);
     var summary = p.emails ? RA.fmt(p.emails) + ' email(s) to the families of ' + RA.fmt(p.students) + ' student(s).'
       : (p.skipped || 'Nobody is due one right now.');
     if (p.sampleOnly) summary += ' Showing a sample' + (p.recipients[0] === 'family@example.com' ? ' (no family emails on file yet).' : ' for families on file.');
@@ -423,7 +452,7 @@
     $('ep-quota').className = 'small' + (p.quotaLeft !== null && p.emails > p.quotaLeft ? ' status err' : ' muted');
 
     var pick = $('ep-pick');
-    pick.innerHTML = p.recipients.map(function (e) { return '<option>' + RA.esc(e) + '</option>'; }).join('');
+    pick.innerHTML = p.recipients.slice().sort().map(function (e) { return '<option>' + RA.esc(e) + '</option>'; }).join('');
     showSample(p.sample);
     pick.onchange = async function () {
       var email = pick.value;
@@ -487,8 +516,11 @@
         $('ep-cancel').disabled = false;
       }
     };
-    dlg.returnValue = '';
-    dlg.showModal();
+    dlg.classList.remove('ep-is-loading');
+    if (!dlg.open) {
+      dlg.returnValue = '';
+      dlg.showModal();
+    }
     return new Promise(function (resolve) {
       dlg.addEventListener('close', function () { resolve(result); }, { once: true });
     });

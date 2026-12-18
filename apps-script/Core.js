@@ -1040,6 +1040,8 @@ var ACTIONS = {
       groups = sampleGroups(ctx, weekly);
       out.sampleOnly = true;
     }
+    // Alphabetical, so organizers can find an address; the first one is the email shown by default.
+    groups = groups.slice().sort(function (a, b) { return a.email < b.email ? -1 : a.email > b.email ? 1 : 0; });
     out.recipients = groups.map(function (g) { return g.email; });
     var want = normEmail(req.sampleEmail);
     var g = groups.filter(function (x) { return x.email === want; })[0] || groups[0];

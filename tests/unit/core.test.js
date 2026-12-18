@@ -567,10 +567,12 @@ test('links emails: one per address, listing every student that address follows'
 
   const preview = ok('admin.previewEmails', { ...ADMIN, kind: 'links' });
   assert.deepStrictEqual([preview.emails, preview.students, preview.quotaLeft], [3, 3, 100]);
-  assert.deepStrictEqual(preview.recipients, ['parent@example.com', 'grandma@example.com', 'other@example.com']);
-  assert.strictEqual(preview.sample.to, 'parent@example.com');
-  assert.strictEqual(preview.sample.subject, 'Avery and Jordan\'s Bishop Readathon links');
-  assert.ok(preview.sample.htmlBody.includes('/s/' + a.token));
+  // Alphabetical, and the first address is the one shown by default.
+  assert.deepStrictEqual(preview.recipients, ['grandma@example.com', 'other@example.com', 'parent@example.com']);
+  assert.strictEqual(preview.sample.to, 'grandma@example.com');
+  const parent = ok('admin.previewEmails', { ...ADMIN, kind: 'links', sampleEmail: 'parent@example.com' }).sample;
+  assert.strictEqual(parent.subject, 'Avery and Jordan\'s Bishop Readathon links');
+  assert.ok(parent.htmlBody.includes('/s/' + a.token));
   const other = ok('admin.previewEmails', { ...ADMIN, kind: 'links', sampleEmail: 'OTHER@example.com' }).sample;
   assert.strictEqual(other.to, 'other@example.com');
   assert.ok(other.body.includes('/s/' + c.token));
@@ -579,7 +581,7 @@ test('links emails: one per address, listing every student that address follows'
   assert.strictEqual(r.sent, 3);
   assert.strictEqual(r.quotaLeft, 97);
   const mail = outbox.find((m) => m.to === 'parent@example.com');
-  assert.strictEqual(mail.htmlBody, preview.sample.htmlBody.replace(/k=preview/, mail.htmlBody.match(/k=\w+/)[0])); // the preview is the real email
+  assert.strictEqual(mail.htmlBody, parent.htmlBody.replace(/k=preview/, mail.htmlBody.match(/k=\w+/)[0])); // the preview is the real email
   assert.strictEqual(mail.subject, 'Avery and Jordan\'s Bishop Readathon links');
   assert.match(mail.body, /contact for Avery Example and Jordan Sample/);
   assert.ok(mail.body.includes('/s/' + a.token) && mail.body.includes('/s/' + b.token));
