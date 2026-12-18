@@ -258,8 +258,14 @@ test('the donate button is the Stripe link from Script Properties, tagged with t
   assert.strictEqual(ok('admin.overview', ADMIN).donations.linkMode, 'test');
   env.donationLinkUrl = 'https://donate.stripe.com/live9XYZ';
   assert.strictEqual(ok('admin.overview', ADMIN).donations.linkMode, 'live');
+  // The PTO's custom Stripe domain.
+  env.donationLinkUrl = 'https://pay.bishopschoolpto.com/b/3cI14ngABdWBf2J3Jm93y00';
+  assert.strictEqual(ok('donation.get', { code }).donateUrl, 'https://pay.bishopschoolpto.com/b/3cI14ngABdWBf2J3Jm93y00?client_reference_id=' + code);
+  assert.strictEqual(ok('admin.overview', ADMIN).donations.linkMode, 'live');
   // Anything that isn't a Stripe-hosted Payment Link is ignored.
   for (const bad of ['', 'https://evil.example/pay', 'https://donate.stripe.com.evil.example/x', 'http://donate.stripe.com/x',
+    'https://pay.bishopschoolpto.com.evil.example/b/x', 'https://evil.bishopschoolpto.com/b/x', 'https://pay.bishopschoolpto.com/x',
+    'https://pay.bishopschoolpto.com/b/x/../y', 'http://pay.bishopschoolpto.com/b/x',
     'https://donate.stripe.com/x?client_reference_id=1', 'javascript:alert(1)//https://donate.stripe.com/x']) {
     env.donationLinkUrl = bad;
     assert.strictEqual(ok('donation.get', { code }).donateUrl, '', bad);

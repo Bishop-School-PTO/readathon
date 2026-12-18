@@ -16,7 +16,7 @@
  *        sendEmail({to, subject, body, htmlBody, name, replyTo}), emailQuota() -> emails left today,
  *        stripeGet(path, query) -> parsed JSON (null when no Stripe key is configured),
  *        stripePaymentLinkId -> the donation Payment Link (plink_...) whose payments count,
- *        donationLinkUrl -> that Payment Link's https://donate.stripe.com/... URL,
+ *        donationLinkUrl -> that Payment Link's URL (donate.stripe.com, buy.stripe.com or pay.bishopschoolpto.com/b/),
  *        siteUrl -> optional; overrides SITE_URL (the dev server uses localhost),
  *        log(message)
  */
@@ -39,7 +39,8 @@ var SITE_URL = 'https://readathon.bishopschoolpto.com';
 var REPLY_TO_DOMAIN = 'bishopschoolpto.com';
 // The donate button only ever points at a Stripe-hosted Payment Link, which
 // comes from Script Properties rather than the spreadsheet.
-var DONATION_LINK_RE = /^https:\/\/(donate|buy)\.stripe\.com\/[A-Za-z0-9_]+$/;
+// Stripe's own link domains, or the PTO's custom Stripe domain (pay.bishopschoolpto.com/b/...).
+var DONATION_LINK_RE = /^https:\/\/((donate|buy)\.stripe\.com\/|pay\.bishopschoolpto\.com\/b\/)[A-Za-z0-9_]+$/;
 // The embedded donation form's Cloudflare Worker (worker/) tags its Checkout Sessions with this.
 var EMBEDDED_CHECKOUT_TAG = 'readathon.bishopschoolpto.com';
 // The school year starts on this month and day. Donation syncs count only payments made from

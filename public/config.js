@@ -11,7 +11,7 @@ window.READATHON_CONFIG = {
   apiUrl: 'https://script.google.com/macros/s/AKfycbyTY8HNY1eMpmVgUvF_mlPWiEajmafQjBeOSEwoG-B0hAzCZblGSW13awHJVeNQkCFd8A/exec',
   googleClientId: '69541499158-2dvtvg7bnu311kjdkrpage5j82clpued.apps.googleusercontent.com',
   checkoutApiUrl: 'https://readathon-checkout.bishoppto.workers.dev', // Cloudflare Worker (worker/)
-  // Sandbox key: same mode as the Worker's restricted key. Switch both when going live.
-  stripePublishableKey: 'pk_test_51UVGhQK9lkVDlZj3FmlnDCugjXJyGXmRIglDYeiIjmDH2X94AHfmayVGYC4L4ivm7tm6Vy4uhpfqMbWNiYJIvvJO00CTiZ4spo',
+  // Live key: must match the mode and account of the Worker's STRIPE_SECRET_KEY and STRIPE_PRICE_ID.
+  stripePublishableKey: 'pk_live_51UVGhKGarP93MfiwoBlMmSPgKFgocyX9l5vUFWpQ16ylVa83MdS3hsGOuvng6cTn6f7uHynaDKXfzLVKhkacStWU00HhvGXiYs',
   turnstileSiteKey: '0x4AAAAAAFzaHzSdKsED970m', // Cloudflare Turnstile widget
 };

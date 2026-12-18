@@ -164,7 +164,7 @@ Then update the roster, set the new dates, and click **Sync roster**.
 
 Donors pay on a Stripe-hosted **Payment Link** where they choose the amount: $25 suggested, $5 minimum, $1,000 maximum. Each donation page's **Donate in honor of {first name}** button adds `?client_reference_id=<student code>` to the link, so Stripe records which student each gift was for. Taking donations needs no secret key, and the site never sees card details.
 
-The link comes from the `STRIPE_PAYMENT_LINK_URL` script property, not from the spreadsheet or `/admin`, so someone who takes over an organizer account can't point donors somewhere else. Only `https://donate.stripe.com/…` and `https://buy.stripe.com/…` URLs are accepted.
+The link comes from the `STRIPE_PAYMENT_LINK_URL` script property, not from the spreadsheet or `/admin`, so someone who takes over an organizer account can't point donors somewhere else. Only `https://donate.stripe.com/…`, `https://buy.stripe.com/…` and the PTO's custom Stripe domain `https://pay.bishopschoolpto.com/b/…` are accepted (`DONATION_LINK_RE` in `apps-script/Core.js`).
 
 A **test-mode** link already exists in the PTO's Stripe sandbox: `https://donate.stripe.com/test_00wbJ2ebP3zB8pObgZcjS00` (`plink_1UVseEK9lkVDlZj3Ah70Jh7I`). Set it as `STRIPE_PAYMENT_LINK_URL` to try donations, and use [test cards](https://docs.stripe.com/testing) such as `4242 4242 4242 4242`.
 

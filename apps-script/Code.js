@@ -287,8 +287,8 @@ function setup() {
   installWeeklyTrigger();
   installDonationTrigger();
   var link = props.getProperty('STRIPE_PAYMENT_LINK_URL') || '';
-  if (!/^https:\/\/(donate|buy)\.stripe\.com\/[A-Za-z0-9_]+$/.test(link)) {
-    console.warn('STRIPE_PAYMENT_LINK_URL is not a https://donate.stripe.com/... link, so donation pages have no donate button. See the README.');
+  if (!DONATION_LINK_RE.test(link)) {
+    console.warn('STRIPE_PAYMENT_LINK_URL is not a Stripe Payment Link URL (donate.stripe.com, buy.stripe.com or pay.bishopschoolpto.com/b/), so donation pages have no donate button. See the README.');
   } else if (/\/test_/.test(link)) {
     console.warn('STRIPE_PAYMENT_LINK_URL is a Stripe test-mode link: donors can only use test cards.');
   }
