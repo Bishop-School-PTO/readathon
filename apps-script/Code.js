@@ -341,6 +341,31 @@ function installWeeklyTrigger() {
 }
 
 /** Assigns links to new roster students. Run manually or from a time-driven trigger. */
+/**
+ * Run once from the Apps Script editor: adds "Email 1", "Email 2", "Email 3" columns to the
+ * roster's header row (after the last column) unless it already has family email columns.
+ * Fill them in, then click Sync roster in /admin to add them as family contacts.
+ */
+function addRosterEmailColumns() {
+  var props = PropertiesService.getScriptProperties();
+  var id = props.getProperty('ROSTER_SPREADSHEET_ID');
+  if (!id) throw new Error('ROSTER_SPREADSHEET_ID is not set. Run setup() first.');
+  var ss = SpreadsheetApp.openById(id);
+  var tabName = props.getProperty('ROSTER_SHEET_NAME');
+  var sh = tabName ? ss.getSheetByName(tabName) : ss.getSheets()[0];
+  if (!sh) throw new Error('Roster tab "' + tabName + '" not found.');
+  var lastCol = Math.max(1, sh.getLastColumn());
+  var headers = sh.getRange(1, 1, 1, lastCol).getValues()[0];
+  var missing = ROSTER_EMAIL_HEADERS.filter(function (h) {
+    return !headers.some(function (x) { return normHeader(x) === normHeader(h); });
+  });
+  if (!missing.length) return console.log('The roster already has ' + ROSTER_EMAIL_HEADERS.join(', ') + ' columns.');
+  var start = sh.getLastColumn() + 1;
+  if (sh.getMaxColumns() < start + missing.length - 1) sh.insertColumnsAfter(sh.getMaxColumns(), start + missing.length - 1 - sh.getMaxColumns());
+  sh.getRange(1, start, 1, missing.length).setValues([missing]).setFontWeight('bold');
+  console.log('Added columns ' + missing.join(', ') + ' to ' + ss.getUrl());
+}
+
 function syncRosterNow() {
   var store = createSheetsStore();
   var ctx = { store: store, env: createGasEnv(), req: {}, memo: {} };

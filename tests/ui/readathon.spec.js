@@ -291,9 +291,23 @@ test('family emails get the links, organizers resend them, and weekly updates ca
   await expect(page.locator('#student-rows > tr')).toHaveCount(1);
   await page.getByRole('button', { name: 'Emails (2)' }).click();
   await expect(page.getByLabel('Family email 1', { exact: true })).toHaveValue('mom@example.com');
+  // Loading the preview shows a spinner on the button.
+  let releasePreview;
+  const previewGate = new Promise((r) => { releasePreview = r; });
+  await page.route('**/api', async (route) => {
+    if ((route.request().postData() || '').includes('admin.previewEmails')) await previewGate;
+    route.fallback();
+  });
   await page.getByRole('button', { name: 'Resend links to all' }).click();
+  const resendBtn = page.locator('[data-act=resend]');
+  await expect(resendBtn).toHaveAttribute('aria-busy', 'true');
+  await expect(resendBtn).toBeDisabled();
+  await expect(resendBtn.locator('.spinner')).toBeVisible();
+  releasePreview();
+  await page.unroute('**/api');
   const preview = page.getByRole('dialog', { name: 'Preview link emails' });
   await expect(preview).toBeVisible();
+  await expect(resendBtn).not.toHaveAttribute('aria-busy', 'true');
   await expect(preview.locator('#ep-summary')).toHaveText('2 email(s) to the families of 1 student(s).');
   await expect(preview.locator('#ep-quota')).toHaveText(/^Emails left today: \d+\.$/);
   await expect(preview.locator('#ep-pick option')).toHaveText(['mom@example.com', 'dad@example.com']);
@@ -306,9 +320,23 @@ test('family emails get the links, organizers resend them, and weekly updates ca
   await expect(preview).toBeHidden();
   expect((await outbox()).length).toBe(2);
   await page.getByRole('button', { name: 'Resend links to all' }).click();
-  await preview.getByRole('button', { name: 'Send 2 email(s)' }).click();
+  // A test goes to the address given (the organizer's, by default), marked as a test, and records nothing.
+  await expect(preview.getByLabel('Send this email as a test to')).toHaveValue('organizer@example.com');
+  await preview.getByLabel('Send this email as a test to').fill('me@example.com');
+  await preview.getByRole('button', { name: 'Send test' }).click();
+  await expect(preview.locator('#ep-test-status')).toHaveText('Test sent to me@example.com ✓');
+  let test = (await outbox()).at(-1);
+  expect(test.to).toBe('me@example.com');
+  expect(test.subject).toMatch(/^\[Test\] /);
+  expect(test.body).toContain('this is the email mom@example.com would get');
+  // Enter in the address box sends another test instead of closing the window.
+  await preview.getByLabel('Send this email as a test to').press('Enter');
+  await expect(preview).toBeVisible();
+  await expect.poll(async () => (await outbox()).length).toBe(4);
+  await preview.getByRole('button', { name: 'Send all emails now' }).click();
+  await expect(preview).toBeHidden();
   await expect(page.locator('.contacts-editor .status')).toHaveText('2 email(s) sent.');
-  expect((await outbox()).length).toBe(4);
+  expect((await outbox()).length).toBe(6);
 
   // Saving a new address previews what it will get first; cancelling saves nothing.
   await page.getByLabel('Family email 3', { exact: true }).fill('aunt@example.com');
@@ -318,37 +346,30 @@ test('family emails get the links, organizers resend them, and weekly updates ca
   await expect(preview.frameLocator('#ep-frame').locator('body')).toContainText('/s/' + s.token);
   await preview.getByRole('button', { name: 'Cancel' }).click();
   await expect(page.locator('.contacts-editor .status')).toHaveText('Not saved.');
-  expect((await outbox()).length).toBe(4);
+  expect((await outbox()).length).toBe(6);
   await page.getByRole('button', { name: 'Save emails' }).click();
-  await preview.getByRole('button', { name: 'Save and send 1 email(s)' }).click();
+  await preview.getByRole('button', { name: 'Save and send all emails now' }).click();
   await expect(page.locator('.contacts-editor .status')).toContainText('Saved ✓');
   expect((await outbox()).map((m) => m.to)).toContain('aunt@example.com');
 
-  // The bulk links button lives under Settings, next to the weekly updates.
-  await expect(page.locator('[data-panel=students]').getByRole('button', { name: 'Email links to families' })).toHaveCount(0);
+  // Bulk sends live under Settings, and only inside the preview.
+  await expect(page.getByRole('button', { name: /Email links to families|Send this week/ })).toHaveCount(0);
   await page.getByRole('tab', { name: 'Settings' }).click();
   await expect(page.getByRole('link', { name: 'Open roster spreadsheet ↗' })).toHaveAttribute('href', 'https://example.com/roster-sheet');
   await expect(page.getByRole('link', { name: 'Open data spreadsheet ↗' })).toHaveAttribute('href', 'https://example.com/data-sheet');
-  // Everyone with an address already has their links.
-  await page.getByRole('button', { name: 'Email links to families' }).click();
-  await expect(page.locator('#links-status')).toContainText('Nothing to send');
-  // ...but Preview still shows what the email looks like, without a way to send.
-  await page.locator('#preview-links').click();
-  await expect(preview.locator('#ep-summary')).toHaveText('Nobody is due one right now. Showing a sample for families on file. Nothing is sent from this preview.');
+  // Everyone with an address already has their links: the preview shows a sample, and sending is off.
+  await page.getByRole('button', { name: 'Preview link emails' }).click();
+  await expect(preview.locator('#ep-summary')).toHaveText('Nobody is due one right now. Showing a sample for families on file.');
   await expect(preview.locator('#ep-subject')).toContainText('links');
-  await expect(preview.getByRole('button', { name: /^Send/ })).toBeHidden();
-  await preview.getByRole('button', { name: 'Close' }).click();
-  await page.locator('#preview-weekly').click();
-  const weeklyPreview = page.getByRole('dialog', { name: "Preview this week's updates" });
-  await expect(weeklyPreview.locator('#ep-summary')).toHaveText(/would go out now .*Nothing is sent from this preview\.$/);
-  await weeklyPreview.getByRole('button', { name: 'Close' }).click();
+  await expect(preview.getByRole('button', { name: 'Send all emails now' })).toBeDisabled();
+  await preview.getByRole('button', { name: 'Cancel' }).click();
 
   // The weekly update's unsubscribe link (dev seed: the readathon is under way).
-  await page.getByRole('button', { name: "Send this week's updates now" }).click();
+  await page.getByRole('button', { name: "Preview this week's updates" }).click();
   const weekly = page.getByRole('dialog', { name: "Preview this week's updates" });
   await expect(weekly.locator('#ep-summary')).toHaveText(/^\d+ email\(s\) to the families of \d+ student\(s\)\.$/);
   await expect(weekly.frameLocator('#ep-frame').locator('body')).toContainText('Unsubscribe');
-  await weekly.getByRole('button', { name: /^Send \d+ email\(s\)$/ }).click();
+  await weekly.getByRole('button', { name: 'Send all emails now' }).click();
   await expect(page.locator('#weekly-status')).toContainText('email(s) sent');
   mail = (await outbox()).find((m) => m.to === 'mom@example.com' && /this week/.test(m.subject));
   const link = /(\/unsubscribe\.html\?k=\w+)/.exec(mail.body)[1];

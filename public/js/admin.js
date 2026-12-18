@@ -301,25 +301,13 @@
     var status = td.querySelector('.status');
     form.onsubmit = async function (e) {
       e.preventDefault();
+      var saveBtn = form.querySelector('button[type=submit]');
       var contacts = Array.prototype.map.call(td.querySelectorAll('.contact-row'), function (r) {
         return { email: r.querySelector('input[type=email]').value.trim(), weeklyUpdates: r.querySelector('input[type=checkbox]').checked };
       });
-      if (form.elements.sendLinks.checked) {
-        // Show what the new addresses will get before saving sends it.
-        var p;
-        try {
-          p = await adminApi('admin.previewEmails', { kind: 'links', studentId: s.studentId, contacts: contacts });
-        } catch (err) {
-          return setStatus(status, err.message, false);
-        }
-        renderQuota(p.quotaLeft);
-        if (p.emails && !await showPreview({ kind: 'links', studentId: s.studentId, contacts: contacts }, p,
-          { sendLabel: 'Save and send ' + RA.fmt(p.emails) + ' email(s)' })) {
-          return setStatus(status, 'Not saved.', false);
-        }
-      }
-      try {
-        var r = await adminApi('admin.setContacts', { studentId: s.studentId, contacts: contacts, sendLinks: form.elements.sendLinks.checked });
+      var sendLinks = form.elements.sendLinks.checked;
+      var save = async function () {
+        var r = await adminApi('admin.setContacts', { studentId: s.studentId, contacts: contacts, sendLinks: sendLinks });
         s.contacts = r.contacts;
         renderQuota(r.quotaLeft);
         filterStudents();
@@ -328,20 +316,35 @@
           toggleContacts(s, newTr);
           setStatus(newTr.nextElementSibling.querySelector('.status'), 'Saved ✓' + sendSummary(r), !r.failed.length && !r.remaining);
         }
+      };
+      var done = busy(saveBtn, sendLinks ? 'Loading preview…' : 'Saving…');
+      try {
+        if (sendLinks) {
+          // New addresses get the links email: show it first, and save + send only from the preview.
+          var params = { kind: 'links', studentId: s.studentId, contacts: contacts };
+          var p = await adminApi('admin.previewEmails', params);
+          renderQuota(p.quotaLeft);
+          if (p.emails) {
+            done();
+            var result = await showPreview(params, p, { sendLabel: 'Save and send all emails now', onSend: save });
+            if (result !== 'sent') setStatus(status, 'Not saved.', false);
+            return;
+          }
+        }
+        await save();
       } catch (err) {
         setStatus(status, err.message, false);
+      } finally {
+        done();
       }
     };
     var resend = td.querySelector('[data-act=resend]');
-    if (resend) resend.onclick = async function () {
-      if (!await confirmSend({ kind: 'links', studentId: s.studentId }, status)) return;
-      try {
+    if (resend) resend.onclick = function () {
+      openPreview(resend, { kind: 'links', studentId: s.studentId }, status, async function () {
         var r = await adminApi('admin.emailLinks', { studentId: s.studentId });
         renderQuota(r.quotaLeft);
         setStatus(status, sendSummary(r).trim() || 'Nothing to send.', !r.failed.length && !r.remaining);
-      } catch (err) {
-        setStatus(status, err.message, false);
-      }
+      });
     };
   }
 
@@ -358,69 +361,135 @@
     });
   }
 
-  /**
-   * Asks the server what a send would do, then shows the organizer a preview: how many emails,
-   * every recipient, and the exact email any one of them gets. Resolves true to go ahead.
-   */
-  async function confirmSend(params, statusEl) {
-    var p;
-    try {
-      p = await adminApi('admin.previewEmails', params);
-    } catch (err) {
-      setStatus(statusEl, err.message, false);
-      return false;
-    }
-    renderQuota(p.quotaLeft);
-    if (p.skipped || !p.emails) {
-      setStatus(statusEl, p.skipped || 'Nothing to send: everyone has already been emailed.', true);
-      return false;
-    }
-    setStatus(statusEl, '', true);
-    return showPreview(params, p);
+  /** Shows a spinner on a button while something loads or sends. Returns a function that restores it. */
+  function busy(btn, label) {
+    var html = btn.innerHTML;
+    btn.disabled = true;
+    btn.setAttribute('aria-busy', 'true');
+    btn.innerHTML = '<span class="spinner btn-spinner" aria-hidden="true"></span>' + RA.esc(label || btn.textContent);
+    var restored = false;
+    return function () {
+      if (restored) return;
+      restored = true;
+      btn.disabled = false;
+      btn.removeAttribute('aria-busy');
+      btn.innerHTML = html;
+    };
   }
 
   /**
-   * Shows the preview dialog. Resolves true if the organizer clicks Send.
-   * opts.previewOnly: just a look (no Send button); opts.sendLabel: the Send button's text.
+   * Loads the preview for `params` (spinner on `btn`) and opens it. Emails go out only from the
+   * preview's "Send all emails now", which runs `onSend`; its errors show in the preview.
+   */
+  async function openPreview(btn, params, statusEl, onSend) {
+    var done = busy(btn, 'Loading preview…');
+    var p;
+    try {
+      p = await adminApi('admin.previewEmails', Object.assign({ anySample: true }, params));
+    } catch (err) {
+      return setStatus(statusEl, err.message, false);
+    } finally {
+      done();
+    }
+    renderQuota(p.quotaLeft);
+    if (!p.sample) return setStatus(statusEl, 'Nothing to preview yet: sync the roster first.', false);
+    setStatus(statusEl, '', true);
+    await showPreview(Object.assign({ anySample: true }, params), p, { onSend: onSend });
+  }
+
+  /**
+   * The preview window: how many emails, every recipient, the exact email any one of them gets,
+   * a test send to any address, and "Send all emails now" (disabled when nobody is due one).
+   * opts.onSend: async, does the sending; opts.sendLabel: that button's text.
+   * Resolves 'sent' after a successful send, or 'cancel'.
    */
   function showPreview(params, p, opts) {
-    opts = opts || {};
     var dlg = $('email-preview');
     $('ep-title').textContent = params.kind === 'weekly' ? 'Preview this week\'s updates' : 'Preview link emails';
-    var summary = p.emails ? RA.fmt(p.emails) + ' email(s) ' + (opts.previewOnly ? 'would go out now ' : '') +
-      'to the families of ' + RA.fmt(p.students) + ' student(s).' : (p.skipped || 'Nobody is due one right now.');
+    var summary = p.emails ? RA.fmt(p.emails) + ' email(s) to the families of ' + RA.fmt(p.students) + ' student(s).'
+      : (p.skipped || 'Nobody is due one right now.');
     if (p.sampleOnly) summary += ' Showing a sample' + (p.recipients[0] === 'family@example.com' ? ' (no family emails on file yet).' : ' for families on file.');
-    if (opts.previewOnly) summary += ' Nothing is sent from this preview.';
     $('ep-summary').textContent = summary;
     var quota = '';
     if (p.quotaLeft !== null) {
       quota = 'Emails left today: ' + RA.fmt(p.quotaLeft) + '.';
       if (p.emails > p.quotaLeft) {
-        quota += ' Only ' + RA.fmt(p.quotaLeft) + ' can go out today. Run this again tomorrow to send the rest; ' +
+        quota += ' Only ' + RA.fmt(p.quotaLeft) + ' can go out today. Send again tomorrow for the rest; ' +
           'families who already got theirs are skipped.';
       }
     }
     $('ep-quota').textContent = quota;
     $('ep-quota').className = 'small' + (p.quotaLeft !== null && p.emails > p.quotaLeft ? ' status err' : ' muted');
+
     var pick = $('ep-pick');
     pick.innerHTML = p.recipients.map(function (e) { return '<option>' + RA.esc(e) + '</option>'; }).join('');
     showSample(p.sample);
     pick.onchange = async function () {
       var email = pick.value;
+      $('ep-loading').hidden = false;
+      $('ep-frame').classList.add('is-loading');
       try {
         var q = await adminApi('admin.previewEmails', Object.assign({}, params, { sampleEmail: email }));
         if (pick.value === email && q.sample) showSample(q.sample);
       } catch (err) {
         $('ep-subject').textContent = err.message;
+      } finally {
+        if (pick.value === email) {
+          $('ep-loading').hidden = true;
+          $('ep-frame').classList.remove('is-loading');
+        }
       }
     };
-    $('ep-send').textContent = opts.sendLabel || 'Send ' + RA.fmt(p.emails) + ' email(s)';
-    $('ep-send').hidden = !!opts.previewOnly;
-    $('ep-cancel').textContent = opts.previewOnly ? 'Close' : 'Cancel';
+
+    var testTo = $('ep-test-to');
+    if (!testTo.value) testTo.value = data.adminEmail || '';
+    setStatus($('ep-test-status'), '', true);
+    var sendTest = async function () {
+      var to = testTo.value.trim();
+      if (!to) return setStatus($('ep-test-status'), 'Enter an email address.', false);
+      var done = busy($('ep-test-send'), 'Sending test…');
+      try {
+        var r = await adminApi('admin.sendTestEmail', Object.assign({}, params, { sampleEmail: pick.value, to: to }));
+        renderQuota(r.quotaLeft);
+        setStatus($('ep-test-status'), 'Test sent to ' + r.to + ' ✓', true);
+      } catch (err) {
+        setStatus($('ep-test-status'), err.message, false);
+      } finally {
+        done();
+      }
+    };
+    $('ep-test-send').onclick = sendTest;
+    // Enter in the address box sends the test (the form's default button would close the window).
+    testTo.onkeydown = function (e) {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      if (!$('ep-test-send').disabled) sendTest();
+    };
+
+    var sendBtn = $('ep-send');
+    sendBtn.textContent = opts.sendLabel || 'Send all emails now';
+    sendBtn.disabled = !p.emails;
+    sendBtn.title = p.emails ? 'Send ' + RA.fmt(p.emails) + ' email(s) now' : 'Nobody is due this email right now';
+    setStatus($('ep-send-status'), '', true);
+    var result = 'cancel';
+    sendBtn.onclick = async function () {
+      var done = busy(sendBtn, 'Sending…');
+      $('ep-cancel').disabled = true;
+      try {
+        await opts.onSend();
+        result = 'sent';
+        dlg.close();
+      } catch (err) {
+        setStatus($('ep-send-status'), err.message, false);
+      } finally {
+        done();
+        $('ep-cancel').disabled = false;
+      }
+    };
     dlg.returnValue = '';
     dlg.showModal();
     return new Promise(function (resolve) {
-      dlg.addEventListener('close', function () { resolve(dlg.returnValue === 'send'); }, { once: true });
+      dlg.addEventListener('close', function () { resolve(result); }, { once: true });
     });
   }
 
@@ -441,40 +510,15 @@
     return parts.length ? ' ' + parts.join('; ') + '.' : '';
   }
 
-  /** The Settings "Preview" buttons: always show a sample, never send. */
-  async function previewOnly(kind, statusEl) {
-    var params = { kind: kind, anySample: true };
-    try {
-      var p = await adminApi('admin.previewEmails', params);
-      renderQuota(p.quotaLeft);
-      if (!p.sample) return setStatus(statusEl, 'Nothing to preview yet: sync the roster first.', false);
-      setStatus(statusEl, '', true);
-      await showPreview(params, p, { previewOnly: true });
-    } catch (err) {
-      setStatus(statusEl, err.message, false);
-    }
-  }
-  $('preview-links').onclick = function () { previewOnly('links', $('links-status')); };
-  $('preview-weekly').onclick = function () { previewOnly('weekly', $('weekly-status')); };
-
-  $('email-links').onclick = async function () {
-    var btn = $('email-links');
+  $('email-links').onclick = function () {
     var status = $('links-status');
-    if (!await confirmSend({ kind: 'links' }, status)) return;
-    btn.disabled = true;
-    btn.textContent = 'Sending…';
-    try {
+    openPreview($('email-links'), { kind: 'links' }, status, async function () {
       var r = await adminApi('admin.emailLinks');
       await load();
       renderQuota(r.quotaLeft);
       setStatus(status, r.sent || r.failed.length || r.remaining ? sendSummary(r).trim() : 'Every family email has already been sent its links.',
         !r.failed.length && !r.remaining);
-    } catch (err) {
-      setStatus(status, err.message, false);
-    } finally {
-      btn.disabled = false;
-      btn.textContent = 'Email links to families';
-    }
+    });
   };
 
   $('student-search').oninput = filterStudents;
@@ -516,8 +560,11 @@
       await load();
       $('sync-notice').innerHTML = '<div class="notice" style="margin:1rem 0 0">Roster synced: ' + r.total + ' students, ' +
         r.created + ' new link(s) created' +
-        (r.reissued ? ', ' + r.reissued + ' old long log link(s) replaced with short ones (the old links no longer work; use <strong>Settings → Email links to families</strong> to send the new ones)' : '') +
-        (r.orphaned ? ', ' + r.orphaned + ' student(s) no longer in the roster (their data is kept)' : '') + '.</div>';
+        (r.reissued ? ', ' + r.reissued + ' old long log link(s) replaced with short ones (the old links no longer work; use <strong>Settings → Preview link emails</strong> to send the new ones)' : '') +
+        (r.orphaned ? ', ' + r.orphaned + ' student(s) no longer in the roster (their data is kept)' : '') + '.' +
+        (r.contactsAdded ? ' ' + r.contactsAdded + ' family email(s) added from the roster; use <strong>Settings → Preview link emails</strong> to send them their links.' : '') +
+        (r.contactsSkipped ? ' ' + r.contactsSkipped + ' roster email(s) skipped because the student already has ' + data.maxContacts + ' family emails.' : '') +
+        '</div>';
     } catch (err) {
       $('sync-notice').innerHTML = '<div class="notice error" style="margin:1rem 0 0">' + RA.esc(err.message) + '</div>';
     } finally {
@@ -586,19 +633,13 @@
     }
   };
 
-  $('send-weekly').onclick = async function () {
-    var btn = $('send-weekly');
-    if (!await confirmSend({ kind: 'weekly' }, $('weekly-status'))) return;
-    btn.disabled = true;
-    try {
+  $('send-weekly').onclick = function () {
+    var status = $('weekly-status');
+    openPreview($('send-weekly'), { kind: 'weekly' }, status, async function () {
       var r = await adminApi('admin.sendWeeklyUpdates');
       renderQuota(r.quotaLeft);
-      setStatus($('weekly-status'), r.skipped || sendSummary(r).trim() ||
+      setStatus(status, r.skipped || sendSummary(r).trim() ||
         'Nothing to send: everyone subscribed has already had this week\'s update.', !r.failed.length && !r.remaining);
-    } catch (err) {
-      setStatus($('weekly-status'), err.message, false);
-    } finally {
-      btn.disabled = false;
-    }
+    });
   };
 })();

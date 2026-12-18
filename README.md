@@ -27,12 +27,13 @@ All app logic is in `apps-script/Core.js`. Apps Script runs it, and so does the 
 
 The first tab, or the one named in `ROSTER_SHEET_NAME`, with a header row:
 
-| Student ID | First Name | Last Name | Grade | Teacher |
-|---|---|---|---|---|
-| 1001 | Avery | Example | K | Ms. Rivera |
+| Student ID | First Name | Last Name | Grade | Teacher | Email 1 | Email 2 | Email 3 |
+|---|---|---|---|---|---|---|---|
+| 1001 | Avery | Example | K | Ms. Rivera | parent@example.com | | |
 
 - **Student ID** is required and must be unique and stable. If you don't have school IDs, number the rows 1, 2, 3… and never reuse a number.
 - Common variations are recognized, e.g. `ID`, `Student Name` (as "First Last" or "Last, First"), `Grade Level`, `Homeroom`.
+- **Email 1–3** (optional) are family emails. **Sync roster** adds new ones to the student's family emails (the **Contacts** tab) with weekly updates off until the family opts in; it never emails anyone. Then use **Settings → Preview link emails**. Removing an address from the roster doesn't remove it from Contacts; remove it under **Students & links**. A student keeps at most 5 family emails, so extra roster addresses are skipped. Headers like `Parent Email` or `Guardian Email 2` also work, and a cell may hold several addresses separated by commas. To add the three columns to an existing roster, run `addRosterEmailColumns` once from the Apps Script editor.
 - "Classmates" means students who share the same Teacher value. Students with no Teacher are grouped by grade and left off the home page's class leaderboards; they still count toward grade and school-wide totals.
 
 ### Data spreadsheet (the app maintains it)
@@ -134,17 +135,17 @@ Google's login isn't required for students or donors: the web app runs as you, a
 1. Fill in the roster. In `/admin`: set the dates, title and goal under **Settings**, then click **Sync roster** under **Students & links**. Sync again whenever students are added.
 2. Give each student their private log link via **Download CSV** (e.g. for a mail merge to families) or **Print link slips**.
 3. Set up donations (see **Donations with Stripe**). The **Overview** tab says whether donate buttons use a test-mode or live link.
-4. Collect family emails. Families can add them on the student's page, organizers can add them under **Students & links → Add emails**, or you can paste `studentId, email` rows (plus `TRUE` in `weeklyUpdates` for opted-in addresses) straight into the **Contacts** tab and then click **Email links to families** (under Settings → Family emails). That sends the links to every address that hasn't been sent them yet.
+4. Collect family emails. Families can add them on the student's page, organizers can add them under **Students & links → Add emails**, or you can paste `studentId, email` rows (plus `TRUE` in `weeklyUpdates` for opted-in addresses) straight into the **Contacts** tab and then click **Preview link emails** (under Settings → Family emails), then **Send all emails now**. That sends the links to every address that hasn't been sent them yet.
 5. For hallway TVs or other digital signage, open **`https://readathon.bishopschoolpto.com/?display`** full screen. It shows school totals, goal progress, the class leaderboard (paging every 12 seconds when there are more than 20 classes) and minutes by grade on one screen. It needs no clicks, refreshes every 5 minutes, keeps the last numbers if the network drops, reloads itself every 6 hours to pick up site updates, and asks the browser to keep the screen awake. It fits 16:9, 4:3 and portrait screens.
 6. When the readathon ends, tick **Lock reading logs** so totals stop changing.
 
 ## Family emails
 
 - Each student can have up to 5 addresses. When an address is added, it's emailed the student's private log link and donation link. Bulk sends group by address: a parent listed for two children gets one email with both children's links. The student page can trigger at most 10 of these emails per student per day. Organizers can resend them, for example after **New log link**.
-- **Weekly updates** go to opted-in addresses on Sundays. Each email covers every student that address follows: minutes this week and in total, goal progress, and books finished. An address that already got an update in the last 5 days is skipped, so **Send this week's updates now** (under Settings) and the trigger won't double-send. Updates start once the start date has passed. After the end date, each address gets one final summary. Turn updates off under Settings.
+- **Weekly updates** go to opted-in addresses on Sundays. Each email covers every student that address follows: minutes this week and in total, goal progress, and books finished. An address that already got an update in the last 5 days is skipped, so a send from **Preview this week's updates** (under Settings) and the trigger won't double-send. Updates start once the start date has passed. After the end date, each address gets one final summary. Turn updates off under Settings.
 - Every weekly email has an unsubscribe link (`/unsubscribe.html?k=…`). It stops weekly updates for that address for all the students it follows.
-- Before **Email links to families**, **Resend links to all** and **Send this week's updates now**, `/admin` shows a preview: how many emails will go out, how many Google still allows today, every recipient, and the exact email any recipient you pick will get. Nothing is sent until you click **Send**. **Emails left today** also appears under Students & links and Settings.
-- Emails come from the Google account that deployed the script, named after the readathon title. Set a **reply-to** under Settings if replies should go somewhere else. It must be an `@bishopschoolpto.com` address. Google limits how many emails a script can send each day: about **100 recipients for a Gmail account** and 1,500 for Google Workspace. A weekly run that hits Apps Script's 6-minute limit continues on its own a few minutes later. Addresses skipped because the quota ran out get their update when you click **Send this week's updates now** the next day, or at the next Sunday run. If you have more families than that, deploy from a Workspace account.
+- Organizers send email only from a preview. **Preview link emails** and **Preview this week's updates** (Settings → Family emails), **Resend links to all** (a student's family emails) and **Save emails** with new addresses each open a preview: how many emails will go out, how many Google still allows today, every recipient, and the exact email any recipient you pick will get. From there, **Send test** sends the shown email to any address (marked as a test, with that family's real links, so send it only to organizers), and **Send all emails now** sends to everyone due one. The preview works even when nobody is due an email; the send button is then disabled. **Emails left today** also appears under Students & links and Settings.
+- Emails come from the Google account that deployed the script, named after the readathon title. Set a **reply-to** under Settings if replies should go somewhere else. It must be an `@bishopschoolpto.com` address. Google limits how many emails a script can send each day: about **100 recipients for a Gmail account** and 1,500 for Google Workspace. A weekly run that hits Apps Script's 6-minute limit continues on its own a few minutes later. Addresses skipped because the quota ran out get their update when you send from **Preview this week's updates** the next day, or at the next Sunday run. If you have more families than that, deploy from a Workspace account.
 - Locally, nothing is sent. Emails are printed to the console and can be read at `http://localhost:8082/dev/outbox`.
 
 ## Donations with Stripe

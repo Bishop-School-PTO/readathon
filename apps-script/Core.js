@@ -80,12 +80,16 @@ var SETTING_TYPES = {
 var NAME_FORMATS = ['first', 'firstLastInitial', 'full'];
 var CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 var TOKEN_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-// Private log-link tokens. 12 characters is ~71 random bits: short enough to type, far too many to guess.
+// Private log-link tokens. 8 characters from 62 is ~47.6 random bits (2.2e14 codes): with a few hundred
+// students, a guess hits one about once in 600 billion tries — short enough to type, far too many to guess.
 // Only this length is accepted; syncRoster reissues any other (e.g. the old 24-character ones).
-var LOG_TOKEN_LENGTH = 12;
+var LOG_TOKEN_LENGTH = 8;
 var LOG_TOKEN_RE = new RegExp('^[A-Za-z0-9]{' + LOG_TOKEN_LENGTH + '}$');
 var MAX_BOOKS_PER_STUDENT = 300;
 var MAX_CONTACTS = 5;
+// Roster columns that hold family emails (headers compared lowercase, letters and digits only).
+var ROSTER_EMAIL_HEADER_RE = /^(email|emailaddress|contactemail|familyemail|parentemail|guardianemail)\d*$/;
+var ROSTER_EMAIL_HEADERS = ['Email 1', 'Email 2', 'Email 3'];
 var MAX_LINK_EMAILS_PER_DAY = 10; // per student, from the student page
 var EMAIL_RE = /^[^\s@<>()",;:]+@[^\s@<>()",;:]+\.[^\s@<>()",;:]+$/;
 var SEND_TIME_LIMIT_MS = 270000; // Apps Script stops a run at 6 minutes
@@ -303,6 +307,9 @@ function parseRoster(raw) {
   var iName = find(['studentname', 'name', 'fullname']);
   var iGrade = find(['grade', 'gradelevel', 'gr']);
   var iTeacher = find(['teacher', 'teachername', 'homeroomteacher', 'homeroom', 'classroom', 'class']);
+  // Family email columns, e.g. "Email 1", "Email 2", "Email 3" (also "Parent Email", "Guardian Email 2", ...).
+  var iEmails = [];
+  norm.forEach(function (h, i) { if (ROSTER_EMAIL_HEADER_RE.test(h)) iEmails.push(i); });
   if (iId < 0) throw new ApiError('The roster needs a "Student ID" column (any unique value per student).', 500);
   if (iFirst < 0 && iName < 0) throw new ApiError('The roster needs "First Name"/"Last Name" or "Student Name" columns.', 500);
 
@@ -331,7 +338,15 @@ function parseRoster(raw) {
       lastName: last,
       grade: iGrade >= 0 ? str(r[iGrade]) : '',
       teacher: iTeacher >= 0 ? str(r[iTeacher]) : '',
+      // Valid addresses only; never sent to browsers except through the Contacts they become.
+      emails: [],
     };
+    iEmails.forEach(function (i) {
+      str(r[i]).split(/[\s,;]+/).forEach(function (e) {
+        e = normEmail(e);
+        if (e && isEmail(e) && s.emails.indexOf(e) < 0) s.emails.push(e);
+      });
+    });
     byId[id] = s;
     list.push(s);
   });
@@ -951,6 +966,30 @@ var ACTIONS = {
    * every contact who hasn't been sent the links yet (e.g. rows pasted into the
    * Contacts tab).
    */
+  /**
+   * Sends the email a preview shows (same params as admin.previewEmails, plus `to`) to one address,
+   * marked as a test. Records nothing: the family it was built for still counts as not sent.
+   */
+  'admin.sendTestEmail': function (ctx, req) {
+    requireAdmin(ctx, req);
+    var to = normEmail(req.to);
+    if (!isEmail(to)) throw new ApiError('Enter the email address to send the test to.');
+    var p = ACTIONS['admin.previewEmails'](ctx, Object.assign({}, req, { anySample: true }));
+    if (!p.sample) throw new ApiError('There is no email to preview yet. Sync the roster first.');
+    var m = mailer(ctx);
+    if (!m.canSend()) throw new ApiError('The daily email limit has been reached. Try again tomorrow.', 429);
+    var note = 'Test: this is the email ' + p.sample.to + ' would get. It was not sent to them.';
+    var sent = m.send({
+      to: to,
+      subject: '[Test] ' + p.sample.subject,
+      body: note + '\n\n' + p.sample.body,
+      htmlBody: '<p style="margin:0 0 16px;padding:8px 12px;background:#fff4c2;border-radius:6px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#222">' +
+        escapeHtml(note) + '</p>' + p.sample.htmlBody,
+    });
+    if (!sent) throw new ApiError('Could not send the test to ' + to + '.');
+    return { to: to, quotaLeft: m.left() };
+  },
+
   'admin.emailLinks': function (ctx, req) {
     requireAdmin(ctx, req);
     ensureUnsubscribeKeys(ctx);
@@ -1182,6 +1221,40 @@ function sampleGroups(ctx, weekly) {
       student: withCode(roster.byId[id], rec), rec: rec }];
   }
   return groupByEmail(items);
+}
+
+/**
+ * Adds the roster's family emails to Contacts (links not sent yet, weekly updates off until the family opts in).
+ * Only adds: addresses removed from the roster, or added by families, are left alone. A student already at
+ * MAX_CONTACTS gets no more (counted as skipped). Call while holding the lock.
+ */
+function importRosterContacts(ctx, roster) {
+  delete ctx.memo['table:Contacts'];
+  var table = loadTable(ctx, 'Contacts');
+  var have = {};
+  table.records.forEach(function (r) {
+    var id = str(r.studentId);
+    (have[id] = have[id] || {})[normEmail(r.email)] = true;
+  });
+  var now = ctx.env.now();
+  var added = 0;
+  var skipped = 0;
+  roster.list.forEach(function (st) {
+    var mine = have[st.studentId] = have[st.studentId] || {};
+    (st.emails || []).forEach(function (email) {
+      if (mine[email]) return;
+      if (Object.keys(mine).length >= MAX_CONTACTS) { skipped++; return; }
+      mine[email] = true;
+      table.records.push({ studentId: st.studentId, email: email, weeklyUpdates: false,
+        unsubscribeKey: randomString(ctx.env, 24, TOKEN_ALPHABET), linksSentAt: '', lastUpdateSentAt: '', addedAt: now });
+      added++;
+    });
+  });
+  if (added) {
+    ctx.store.replaceRows('Contacts', table.records.map(function (r) { return toRow(table, r); }));
+    delete ctx.memo['table:Contacts'];
+  }
+  return { added: added, skipped: skipped };
 }
 
 /** Rows pasted straight into the Contacts tab have no unsubscribe key yet; fill them in. */
@@ -1692,15 +1765,17 @@ function syncRoster(ctx) {
   delete ctx.memo['table:Students'];
   var reissuedCount = Object.keys(reissued).length;
   if (reissuedCount) {
-    // Families were sent the old links: mark them unsent so "Email links to families" sends the new ones.
+    // Families were sent the old links: mark them unsent so "Preview link emails" → "Send all emails now" sends the new ones.
     delete ctx.memo['table:Contacts'];
     var contacts = loadTable(ctx, 'Contacts');
     contacts.records.forEach(function (r) { if (reissued[str(r.studentId)]) r.linksSentAt = ''; });
     ctx.store.replaceRows('Contacts', contacts.records.map(function (r) { return toRow(contacts, r); }));
     delete ctx.memo['table:Contacts'];
   }
+  var imported = importRosterContacts(ctx, roster);
   var orphaned = table.records.filter(function (r) { return !roster.byId[str(r.studentId)]; }).length;
-  return { created: created, updated: updated, reissued: reissuedCount, total: roster.list.length, orphaned: orphaned };
+  return { created: created, updated: updated, reissued: reissuedCount, total: roster.list.length, orphaned: orphaned,
+    contactsAdded: imported.added, contactsSkipped: imported.skipped };
 }
 
 if (typeof module !== 'undefined' && module.exports) {
@@ -1709,6 +1784,7 @@ if (typeof module !== 'undefined' && module.exports) {
     runWeeklyUpdates: runWeeklyUpdates,
     syncDonations: syncDonations,
     parseRoster: parseRoster,
+    ROSTER_EMAIL_HEADERS: ROSTER_EMAIL_HEADERS,
     SCHEMA: SCHEMA,
     DEFAULT_SETTINGS: DEFAULT_SETTINGS,
     ApiError: ApiError,

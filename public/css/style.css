@@ -369,3 +369,10 @@ body.signage #app { max-width: none; margin: 0; padding: 0; height: 100%; }
   .sg-big { font-size: calc(10 * var(--u)); }
   .sg-list { grid-template-rows: repeat(20, minmax(0, 1fr)); }
 }
+
+/* Busy buttons and the preview's test send */
+.btn-spinner { width: 1em; height: 1em; border-width: 2px; border-color: currentColor; border-top-color: transparent; margin: -.15em .4em 0 0; opacity: .8; }
+.btn[aria-busy="true"] { cursor: progress; }
+.email-preview .ep-test { margin-top: 1rem; padding-top: .75rem; border-top: 1px solid var(--line); }
+.email-preview .ep-test label { font-weight: 700; font-size: .9rem; display: block; margin-bottom: .3rem; }
+.email-preview iframe.is-loading { opacity: .5; }
