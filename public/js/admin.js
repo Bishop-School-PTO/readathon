@@ -142,7 +142,8 @@
     $('overview-stats').innerHTML = tiles.map(function (t) {
       return '<div class="stat"><div class="value">' + RA.esc(t[0]) + '</div><div class="label">' + RA.esc(t[1]) + '</div></div>';
     }).join('');
-    $('class-rows').innerHTML = data.classes.map(function (c) {
+    // Rows with no teacher (gaps in the roster) are left out, as on the home page; the tiles above still count those students.
+    $('class-rows').innerHTML = data.classes.filter(function (c) { return String(c.teacher || '').trim(); }).map(function (c) {
       return '<tr><td>' + RA.esc(c.grade) + '</td><td>' + RA.esc(c.teacher) + '</td><td class="num">' + RA.fmt(c.students) +
         '</td><td class="num">' + RA.fmt(c.readers) + '</td><td class="num">' + RA.fmt(c.minutes) +
         '</td><td class="num">' + (c.readers ? RA.fmt(Math.round(c.minutes / c.readers)) : '—') +

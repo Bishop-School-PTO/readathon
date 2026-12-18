@@ -164,6 +164,12 @@ test('organizer hides students without a teacher from the table, slips and CSV',
   await page.goto('/admin');
   await page.getByLabel('Email', { exact: true }).fill('organizer@example.com');
   await page.getByRole('button', { name: 'Sign in' }).click();
+  // The Overview class table always leaves out teacherless rows (the seed roster has one).
+  await expect(page.locator('#class-rows tr').first()).toBeVisible();
+  const classTeachers = await page.locator('#class-rows tr td:nth-child(2)').allTextContents();
+  expect(classTeachers.length).toBeGreaterThan(0);
+  expect(classTeachers.every((t) => t.trim())).toBe(true);
+
   await page.getByRole('tab', { name: 'Students & links' }).click();
   await expect(page.locator('#student-rows tr').first()).toBeVisible();
 
