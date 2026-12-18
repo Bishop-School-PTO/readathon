@@ -3,7 +3,7 @@
 A school-wide readathon app for **readathon.bishopschoolpto.com**:
 
 - **Students** get a private link (`/s/<token>`) where they log daily minutes, fix past days, record the book they're reading and books they've finished, set a goal, and choose what their donation page shows.
-- **Families** can add up to 5 email addresses per student, on the student's page or in `/admin`. Each address is emailed the student's log link and donation link, and can opt in to a weekly progress update.
+- **Family emails** come only from the roster's Email columns. Each address is emailed the student's log link and donation link, and can get a weekly progress update. Families see their addresses on the student's page but can't change them there.
 - **Donors** visit a short link (`/d/<CODE>`) showing the student, their progress, and their bookshelf with covers from Open Library, plus a **Donate** button that opens a Stripe-hosted donation page tagged with the student's code.
 - **Money raised** is copied from Stripe every 10 minutes and shown school-wide, by grade and by class. Students can choose to show their own amount on their donation page (off by default), and organizers can hide all totals from the site.
 - **Organizers** use `/admin` to sync the roster, hand out links (CSV or printable slips), see totals by class, and change settings.
@@ -33,7 +33,7 @@ The first tab, or the one named in `ROSTER_SHEET_NAME`, with a header row:
 
 - **Student ID** is required and must be unique and stable. If you don't have school IDs, number the rows 1, 2, 3… and never reuse a number.
 - Common variations are recognized, e.g. `ID`, `Student Name` (as "First Last" or "Last, First"), `Grade Level`, `Homeroom`.
-- **Email 1–3** (optional) are family emails. **Sync roster** adds new ones to the student's family emails (the **Contacts** tab) with weekly updates off until the family opts in; it never emails anyone. Then use **Settings → Preview link emails**. Removing an address from the roster doesn't remove it from Contacts; remove it under **Students & links**. A student keeps at most 5 family emails, so extra roster addresses are skipped. Headers like `Parent Email` or `Guardian Email 2` also work, and a cell may hold several addresses separated by commas. To add the three columns to an existing roster, run `addRosterEmailColumns` once from the Apps Script editor.
+- **Email 1–3** (optional) are family emails, and the only place the app gets addresses; nobody can add or change them on the site. **Sync roster** makes the **Contacts** tab match them: new addresses get a row (weekly updates off, links not sent), rows of addresses still in the roster keep their state, and rows for addresses removed from the roster are deleted, so those families get no more emails. Sync never emails anyone; then use **Settings → Preview link emails**. Until the next sync, a new roster address gets nothing and a row typed into Contacts for an address not in the roster is ignored. Add more columns (`Email 4`, …) for more addresses. Headers like `Parent Email` or `Guardian Email 2` also work, and a cell may hold several addresses separated by commas. To add the three columns to an existing roster, run `addRosterEmailColumns` once from the Apps Script editor.
 - "Classmates" means students who share the same Teacher value. Students with no Teacher are grouped by grade and left off the home page's class leaderboards; they still count toward grade and school-wide totals.
 
 ### Data spreadsheet (the app maintains it)
@@ -44,7 +44,7 @@ The first tab, or the one named in `ROSTER_SHEET_NAME`, with a header row:
 | Students | student | studentId, name/grade/teacher (for reference), private **token**, donation **code**, goal, donation-page toggles |
 | Minutes | student per day | studentId, date, minutes, updatedAt |
 | Books | book | bookId, studentId, title, author, status (`reading`/`finished`), coverId, isbn |
-| Contacts | family email per student | studentId, email, weeklyUpdates, unsubscribeKey, linksSentAt, lastUpdateSentAt |
+| Contacts | state of each roster family email (rewritten by Sync roster) | studentId, email, weeklyUpdates, unsubscribeKey, linksSentAt, lastUpdateSentAt |
 | Donations | completed Stripe payment | sessionId, studentCode, amount, refunded (US dollars), currency, paymentStatus, createdAt. **Rewritten on every sync, so don't edit it or add columns.** |
 
 `Minutes` uses one row per student per day, so pivot tables work directly. You can add your own columns to the right; the app keeps them. Don't rename the existing headers.
@@ -135,16 +135,28 @@ Google's login isn't required for students or donors: the web app runs as you, a
 1. Fill in the roster. In `/admin`: set the dates, title and goal under **Settings**, then click **Sync roster** under **Students & links**. Sync again whenever students are added.
 2. Give each student their private log link via **Download CSV** (e.g. for a mail merge to families) or **Print link slips**.
 3. Set up donations (see **Donations with Stripe**). The **Overview** tab says whether donate buttons use a test-mode or live link.
-4. Collect family emails. Families can add them on the student's page, organizers can add them under **Students & links → Add emails**, or you can paste `studentId, email` rows (plus `TRUE` in `weeklyUpdates` for opted-in addresses) straight into the **Contacts** tab and then click **Preview link emails** (under Settings → Family emails), then **Send all emails now**. That sends the links to every address that hasn't been sent them yet.
+4. Put family emails in the roster's Email columns and click **Sync roster**. To opt an address in to weekly updates, set `weeklyUpdates` to `TRUE` on its row in the **Contacts** tab. Then click **Preview link emails** (under Settings → Family emails), then **Send all emails now**. That sends the links to every address that hasn't been sent them yet.
 5. For hallway TVs or other digital signage, open **`https://readathon.bishopschoolpto.com/?display`** full screen. It shows school totals, goal progress, the class leaderboard (paging every 12 seconds when there are more than 20 classes) and minutes by grade on one screen. It needs no clicks, refreshes every 5 minutes, keeps the last numbers if the network drops, reloads itself every 6 hours to pick up site updates, and asks the browser to keep the screen awake. It fits 16:9, 4:3 and portrait screens.
 6. When the readathon ends, tick **Lock reading logs** so totals stop changing.
 
+### 6. Start the next readathon
+
+**Settings → Start a new readathon…** prepares the app for next year. It shows how many student links, days of minutes, books, family-email records and donations will be cleared, and asks you to type the readathon title. It then:
+
+1. Saves a full copy of the data spreadsheet, named `<title> data (archived <date>)`, in the My Drive of the account that runs the app, shared with the data spreadsheet's editors (`Spreadsheet.copy`, so no new Google permission is needed). If the copy fails, nothing is cleared.
+2. Clears the **Students**, **Minutes**, **Books**, **Contacts** and **Donations** tabs, keeping their headers. Old log links, donation pages and unsubscribe links stop working.
+3. Counts donations only from that day (`donationsSince` in the Settings tab), so earlier payments in the same school year don't come back. From the next September 1, the school year takes over again.
+4. Clears the start and end dates and unlocks reading logs. Other settings are kept. The roster isn't touched.
+
+Then update the roster, set the new dates, and click **Sync roster**.
+
 ## Family emails
 
-- Each student can have up to 5 addresses. When an address is added, it's emailed the student's private log link and donation link. Bulk sends group by address: a parent listed for two children gets one email with both children's links. The student page can trigger at most 10 of these emails per student per day. Organizers can resend them, for example after **New log link**.
+- Addresses come only from the roster (see above). New ones are sent the student's private log link and donation link from **Preview link emails**. Bulk sends group by address: a parent listed for two children gets one email with both children's links. Organizers can resend them, for example after **New log link**.
+- Weekly updates go only to addresses with `weeklyUpdates` set to `TRUE` in the **Contacts** tab. Addresses start opted out, and families can't opt in on the site.
 - **Weekly updates** go to opted-in addresses on Sundays. Each email covers every student that address follows: minutes this week and in total, goal progress, and books finished. An address that already got an update in the last 5 days is skipped, so a send from **Preview this week's updates** (under Settings) and the trigger won't double-send. Updates start once the start date has passed. After the end date, each address gets one final summary. Turn updates off under Settings.
 - Every weekly email has an unsubscribe link (`/unsubscribe.html?k=…`). It stops weekly updates for that address for all the students it follows.
-- Organizers send email only from a preview. **Preview link emails** and **Preview this week's updates** (Settings → Family emails), **Resend links to all** (a student's family emails) and **Save emails** with new addresses each open a preview: how many emails will go out, how many Google still allows today, every recipient, and the exact email any recipient you pick will get. From there, **Send test** sends the shown email to any address (marked as a test, with that family's real links, so send it only to organizers), and **Send all emails now** sends to everyone due one. The preview works even when nobody is due an email; the send button is then disabled. **Emails left today** also appears under Students & links and Settings.
+- Organizers send email only from a preview. **Preview link emails** and **Preview this week's updates** (Settings → Family emails), and **Resend links to all** (a student's family emails) each open a preview: how many emails will go out, how many Google still allows today, every recipient, and the exact email any recipient you pick will get. From there, **Send test** sends the shown email to any address (marked as a test, with that family's real links, so send it only to organizers), **Send only to this address** sends the real email to the address picked (recorded as sent; for weekly updates, only if it opted in), and **Send all emails now** sends to everyone due one. The preview works even when nobody is due an email; the send button is then disabled. **Emails left today** also appears under Students & links and Settings.
 - Emails come from the Google account that deployed the script, named after the readathon title. Set a **reply-to** under Settings if replies should go somewhere else. It must be an `@bishopschoolpto.com` address. Google limits how many emails a script can send each day: about **100 recipients for a Gmail account** and 1,500 for Google Workspace. A weekly run that hits Apps Script's 6-minute limit continues on its own a few minutes later. Addresses skipped because the quota ran out get their update when you send from **Preview this week's updates** the next day, or at the next Sunday run. If you have more families than that, deploy from a Workspace account.
 - Locally, nothing is sent. Emails are printed to the console and can be read at `http://localhost:8082/dev/outbox`.
 
@@ -162,7 +174,7 @@ A **test-mode** link already exists in the PTO's Stripe sandbox: `https://donate
 2. In Apps Script, under **Project Settings → Script properties**, add `STRIPE_API_KEY` (the `rk_…` key) and `STRIPE_PAYMENT_LINK_ID` (`plink_…`). Run `setup()` again.
 3. In `/admin`, the **Overview** tab shows totals and when they were last synced. Click **Sync donations now** to refresh right away.
 
-Only payments that Stripe marks `paid` count, minus refunds. Bank payments that are still clearing appear once they clear. Payments without a student code (for example, someone using the bare link) count toward the school total only. Organizers always see totals in `/admin`. **Settings → Show money raised on the site** controls everything public: the school total and the grade and class breakdowns on the home page, the student's own total on their log page, and per-student amounts on donation pages. Per-student amounts appear only for students who tick **Show how much money has been raised for me**, which is off by default. Organizers can change that default under Settings.
+Only payments made in the readathon's **school year** count: from September 1 (midnight UTC) on or before the readathon's start date, or before today if no start date is set. Last year's donations drop out once the new start date is saved, with no Stripe changes needed. The school-year start is `SCHOOL_YEAR_START_MONTH_DAY` in `apps-script/Core.js`. Only payments that Stripe marks `paid` count, minus refunds. Bank payments that are still clearing appear once they clear. Payments without a student code (for example, someone using the bare link) count toward the school total only. Organizers always see totals in `/admin`. **Settings → Show money raised on the site** controls everything public: the school total and the grade and class breakdowns on the home page, the student's own total on their log page, and per-student amounts on donation pages. Per-student amounts appear only for students who tick **Show how much money has been raised for me**, which is off by default. Organizers can change that default under Settings.
 
 **Going live:**
 
@@ -183,7 +195,7 @@ The form needs a small server to create each Stripe Checkout Session, and Apps S
 - creates the session for the same "customer chooses what to pay" price as the Payment Link, tagged with the student code and `metadata.app = readathon.bishopschoolpto.com`;
 - tells the page whether a returning donor's payment went through.
 
-Checkout stores nothing (the Worker's only storage is the [donation-page cache](#faster-donation-pages-worker-cache)). The Apps Script sync counts sessions from the Payment Link and sessions with that tag. To do that, it reads all of the Stripe account's completed Checkout Sessions, so on an account with many other sales it takes longer.
+Checkout stores nothing (the Worker's only storage is the [donation-page cache](#faster-donation-pages-worker-cache)). The Apps Script sync counts sessions from the Payment Link and sessions with that tag. To do that, it reads all of the Stripe account's completed Checkout Sessions from this school year, so on an account with many other sales it takes longer.
 
 Set it up:
 

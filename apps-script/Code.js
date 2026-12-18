@@ -173,6 +173,22 @@ function createSheetsStore() {
         sh.getRange(2, 1, rows.length, rows[0].length).setValues(rows.map(function (r) { return r.map(toCell); }));
       }
     },
+    // "Start a new readathon": a full copy of the data spreadsheet in the owner's My Drive, shared
+    // with the same editors (the organizers). Spreadsheet.copy needs no Drive permission beyond Sheets.
+    archiveCopy: function (name) {
+      var ss = data();
+      var copy = ss.copy(name);
+      var owner = ss.getOwner();
+      var ownerEmail = owner ? owner.getEmail() : '';
+      var editors = ss.getEditors().map(function (u) { return u.getEmail(); })
+        .filter(function (e) { return e && e !== ownerEmail; });
+      try {
+        if (editors.length) copy.addEditors(editors);
+      } catch (e) {
+        console.log('Archive copy made, but sharing it failed: ' + e);
+      }
+      return { name: name, url: copy.getUrl() };
+    },
     // The spreadsheets' own URLs, as Google reports them.
     spreadsheetUrls: function () {
       var rosterId = props.getProperty('ROSTER_SPREADSHEET_ID');
@@ -344,7 +360,7 @@ function installWeeklyTrigger() {
 /**
  * Run once from the Apps Script editor: adds "Email 1", "Email 2", "Email 3" columns to the
  * roster's header row (after the last column) unless it already has family email columns.
- * Fill them in, then click Sync roster in /admin to add them as family contacts.
+ * Fill them in, then click Sync roster in /admin. The roster is the only source of family emails.
  */
 function addRosterEmailColumns() {
   var props = PropertiesService.getScriptProperties();

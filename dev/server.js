@@ -111,6 +111,7 @@ function api(req, res, url) {
 // Completed Checkout Sessions as Stripe's API would list them, newest first, 3 per page.
 function fakeStripeGet(apiPath, q) {
   if (apiPath !== '/v1/checkout/sessions' || q.status !== 'complete') throw new Error('Unexpected Stripe call');
+  const now = Math.floor(Date.now() / 1000);
   const sessions = [];
   store.readTable('Students').rows.forEach((row, i) => {
     if (i % 3) return;
@@ -118,13 +119,16 @@ function fakeStripeGet(apiPath, q) {
     // Every other gift came through the embedded form rather than the Payment Link.
     const via = i % 2 ? { payment_link: null, metadata: { app: 'readathon.bishopschoolpto.com' } } : { payment_link: 'plink_dev' };
     sessions.push({ id: 'cs_dev_' + i, client_reference_id: row[5], amount_total: cents, currency: 'usd', payment_status: 'paid',
-      created: 1791500000 + i, payment_intent: { latest_charge: { amount: cents, amount_refunded: i === 6 ? cents : 0 } }, ...via });
+      created: now - 86400 - i, payment_intent: { latest_charge: { amount: cents, amount_refunded: i === 6 ? cents : 0 } }, ...via });
   });
-  sessions.push({ id: 'cs_dev_general', payment_link: 'plink_dev', client_reference_id: null, amount_total: 2000, currency: 'usd', payment_status: 'paid', created: 1791400000 });
-  sessions.push({ id: 'cs_dev_pending', payment_link: 'plink_dev', client_reference_id: 'NOPE', amount_total: 5000, currency: 'usd', payment_status: 'unpaid', created: 1791300000 });
-  sessions.push({ id: 'cs_dev_bakesale', payment_link: 'plink_other', client_reference_id: null, amount_total: 99900, currency: 'usd', payment_status: 'paid', created: 1791200000 });
-  const start = q.starting_after ? sessions.findIndex((x) => x.id === q.starting_after) + 1 : 0;
-  return { object: 'list', data: sessions.slice(start, start + 3), has_more: start + 3 < sessions.length };
+  sessions.push({ id: 'cs_dev_general', payment_link: 'plink_dev', client_reference_id: null, amount_total: 2000, currency: 'usd', payment_status: 'paid', created: now - 2 * 86400 });
+  sessions.push({ id: 'cs_dev_pending', payment_link: 'plink_dev', client_reference_id: 'NOPE', amount_total: 5000, currency: 'usd', payment_status: 'unpaid', created: now - 3 * 86400 });
+  sessions.push({ id: 'cs_dev_bakesale', payment_link: 'plink_other', client_reference_id: null, amount_total: 99900, currency: 'usd', payment_status: 'paid', created: now - 4 * 86400 });
+  // Last school year's gift: the sync's created[gte] leaves it out.
+  sessions.push({ id: 'cs_dev_last_year', payment_link: 'plink_dev', client_reference_id: null, amount_total: 50000, currency: 'usd', payment_status: 'paid', created: now - 400 * 86400 });
+  const list = sessions.filter((x) => !q['created[gte]'] || x.created >= q['created[gte]']);
+  const start = q.starting_after ? list.findIndex((x) => x.id === q.starting_after) + 1 : 0;
+  return { object: 'list', data: list.slice(start, start + 3), has_more: start + 3 < list.length };
 }
 
 function addDays(d, n) {
@@ -143,6 +147,12 @@ function seedIfEmpty() {
   };
   call('admin.saveSettings', { settings: { startDate: addDays(today, -5), endDate: addDays(today, 9), schoolGoalMinutes: 20000 } });
   call('admin.syncRoster', {});
+  // The first family email opts in to weekly updates, as an organizer would in the Contacts tab.
+  const contacts = store.readTable('Contacts');
+  if (contacts.rows.length) {
+    contacts.rows[0][contacts.headers.indexOf('weeklyUpdates')] = true;
+    store.replaceRows('Contacts', contacts.rows);
+  }
   // Some demo reading for the first half of the class, deterministic per student.
   const students = store.readTable('Students').rows;
   students.forEach((row, i) => {

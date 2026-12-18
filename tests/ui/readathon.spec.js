@@ -273,21 +273,18 @@ test('signage view: one full screen that pages through a long leaderboard', asyn
   await expect(page.locator('.sg')).toHaveCount(0);
 });
 
-test('family emails get the links, organizers resend them, and weekly updates can be stopped', async ({ page, request }) => {
-  const s = (await students(request))[3];
+test('family emails come from the roster: shown read-only, organizers send the links, and weekly updates can be stopped', async ({ page, request }) => {
+  const s = (await students(request))[3]; // the dev roster gives this student two family emails
   await page.goto('/s/' + s.token);
-  await page.getByLabel('Family email 1', { exact: true }).fill('mom@example.com');
-  await page.getByLabel('Weekly updates for family email 1').check();
-  await page.getByLabel('Family email 2', { exact: true }).fill('dad@example.com');
-  await page.getByRole('button', { name: 'Save emails' }).click();
-  await expect(page.locator('#contacts-status')).toContainText('emailed the links to 2 new addresses');
+  // The student page lists them without any way to change them.
+  await expect(page.locator('#contact-list li')).toHaveText(['mom@example.com · weekly updates', 'dad@example.com']);
+  await expect(page.getByRole('button', { name: 'Save emails' })).toHaveCount(0);
+  await expect(page.locator('input[type=email]')).toHaveCount(0);
 
   const outbox = async () => (await (await request.get('/dev/outbox')).json()).filter((m) => m.body.includes(s.token));
-  let mail = await outbox();
-  expect(mail.map((m) => m.to).sort()).toEqual(['dad@example.com', 'mom@example.com']);
-  expect(mail[0].body).toContain('/d/' + s.code);
+  const before = (await outbox()).length;
 
-  // Organizer sees the emails and resends the links, after a preview of what goes out.
+  // Organizer sees the emails and sends the links, after a preview of what goes out.
   await page.goto('/admin');
   await page.getByLabel('Email', { exact: true }).fill('organizer@example.com');
   await page.getByRole('button', { name: 'Sign in' }).click();
@@ -296,7 +293,10 @@ test('family emails get the links, organizers resend them, and weekly updates ca
   await page.getByPlaceholder(/Search by name/).fill('mom@example.com');
   await expect(page.locator('#student-rows > tr')).toHaveCount(1);
   await page.getByRole('button', { name: 'Emails (2)' }).click();
-  await expect(page.getByLabel('Family email 1', { exact: true })).toHaveValue('mom@example.com');
+  const list = page.locator('.contacts-editor');
+  await expect(list).toContainText('edit the roster spreadsheet');
+  await expect(list.locator('li')).toHaveText([/^mom@example\.com links not sent yet · weekly updates on$/, /^dad@example\.com links not sent yet · weekly updates off$/]);
+  await expect(list.locator('input')).toHaveCount(0);
   // Loading the preview shows a spinner on the button.
   let releasePreview;
   const previewGate = new Promise((r) => { releasePreview = r; });
@@ -322,7 +322,7 @@ test('family emails get the links, organizers resend them, and weekly updates ca
   await expect(preview.getByRole('button', { name: 'Send all emails now' })).toBeVisible();
   await expect(resendBtn).not.toHaveAttribute('aria-busy', 'true');
   await expect(preview.locator('#ep-summary')).toHaveText('2 email(s) to the families of 1 student(s).');
-  await expect(preview.locator('#ep-quota')).toHaveText(/^Emails left today: \d+\.$/);
+  await expect(preview.locator('#ep-quota')).toHaveText(/^Emails left today: [\d,]+\.$/);
   await expect(preview.locator('#ep-pick option')).toHaveText(['dad@example.com', 'mom@example.com']);
   await expect(preview.locator('#ep-subject')).toContainText('links');
   await expect(preview.frameLocator('#ep-frame').locator('body')).toContainText('/s/' + s.token);
@@ -331,7 +331,7 @@ test('family emails get the links, organizers resend them, and weekly updates ca
   // Cancel sends nothing.
   await preview.getByRole('button', { name: 'Cancel' }).click();
   await expect(preview).toBeHidden();
-  expect((await outbox()).length).toBe(2);
+  expect((await outbox()).length).toBe(before);
   await page.getByRole('button', { name: 'Resend links to all' }).click();
   // A test goes to the address given (the organizer's, by default), marked as a test, and records nothing.
   await expect(preview.getByLabel('Send this email as a test to')).toHaveValue('organizer@example.com');
@@ -345,25 +345,19 @@ test('family emails get the links, organizers resend them, and weekly updates ca
   // Enter in the address box sends another test instead of closing the window.
   await preview.getByLabel('Send this email as a test to').press('Enter');
   await expect(preview).toBeVisible();
-  await expect.poll(async () => (await outbox()).length).toBe(4);
+  await expect.poll(async () => (await outbox()).length).toBe(before + 2);
+  // The real email to just the address picked.
+  await preview.getByLabel('Preview the email for').selectOption('mom@example.com');
+  await preview.getByRole('button', { name: 'Send only to this address' }).click();
+  await expect(preview.locator('#ep-one-status')).toHaveText('Sent to mom@example.com ✓');
+  await expect(preview).toBeVisible();
+  let sent = (await outbox()).at(-1);
+  expect([sent.to, sent.subject]).toEqual(['mom@example.com', expect.stringMatching(/links$/)]);
+  expect((await outbox()).length).toBe(before + 3);
   await preview.getByRole('button', { name: 'Send all emails now' }).click();
   await expect(preview).toBeHidden();
   await expect(page.locator('.contacts-editor .status')).toHaveText('2 email(s) sent.');
-  expect((await outbox()).length).toBe(6);
-
-  // Saving a new address previews what it will get first; cancelling saves nothing.
-  await page.getByLabel('Family email 3', { exact: true }).fill('aunt@example.com');
-  await page.getByRole('button', { name: 'Save emails' }).click();
-  await expect(preview.locator('#ep-summary')).toHaveText('1 email(s) to the families of 1 student(s).');
-  await expect(preview.locator('#ep-pick option')).toHaveText(['aunt@example.com']);
-  await expect(preview.frameLocator('#ep-frame').locator('body')).toContainText('/s/' + s.token);
-  await preview.getByRole('button', { name: 'Cancel' }).click();
-  await expect(page.locator('.contacts-editor .status')).toHaveText('Not saved.');
-  expect((await outbox()).length).toBe(6);
-  await page.getByRole('button', { name: 'Save emails' }).click();
-  await preview.getByRole('button', { name: 'Save and send all emails now' }).click();
-  await expect(page.locator('.contacts-editor .status')).toContainText('Saved ✓');
-  expect((await outbox()).map((m) => m.to)).toContain('aunt@example.com');
+  expect((await outbox()).length).toBe(before + 5);
 
   // Bulk sends live under Settings, and only inside the preview.
   await expect(page.getByRole('button', { name: /Email links to families|Send this week/ })).toHaveCount(0);
@@ -384,13 +378,13 @@ test('family emails get the links, organizers resend them, and weekly updates ca
   await expect(weekly.frameLocator('#ep-frame').locator('body')).toContainText('Unsubscribe');
   await weekly.getByRole('button', { name: 'Send all emails now' }).click();
   await expect(page.locator('#weekly-status')).toContainText('email(s) sent');
-  mail = (await outbox()).find((m) => m.to === 'mom@example.com' && /this week/.test(m.subject));
+  const mail = (await outbox()).find((m) => m.to === 'mom@example.com' && /this week/.test(m.subject));
   const link = /(\/unsubscribe\.html\?k=\w+)/.exec(mail.body)[1];
   await page.goto(link);
   await page.getByRole('button', { name: 'Stop weekly updates' }).click();
   await expect(page.locator('#status')).toContainText("mom@example.com won't get weekly updates");
   await page.goto('/s/' + s.token);
-  await expect(page.getByLabel('Weekly updates for family email 1')).not.toBeChecked();
+  await expect(page.locator('#contact-list li')).toHaveText(['mom@example.com', 'dad@example.com']);
 });
 
 test('money raised: school totals by grade and class, and per student only when the student opts in', async ({ page, request }) => {
@@ -419,6 +413,7 @@ test('money raised: school totals by grade and class, and per student only when 
   await page.getByLabel('Email', { exact: true }).fill('organizer@example.com');
   await page.getByRole('button', { name: 'Sign in' }).click();
   await expect(page.locator('#donation-status')).toContainText('Last synced');
+  await expect(page.locator('#donation-status')).toContainText(/Counting donations made since September 1, \d{4}, the start of this readathon's school year\./);
   await page.getByRole('tab', { name: 'Settings' }).click();
   await page.getByLabel(/Show money raised on the site/).uncheck();
   await page.getByRole('button', { name: 'Save settings' }).click();
@@ -707,4 +702,43 @@ test('embedded donation form: starts before the reader\'s data arrives, and is d
   await expect(page.getByRole('alert')).toContainText('could not find');
   await expect(page.locator('#donate-card')).toHaveCount(0);
   expect(await page.evaluate(() => document.body.classList.contains('has-embedded-checkout'))).toBe(false);
+});
+
+// Clears the dev data, so it stays the last test in this file.
+test('organizer starts a new readathon: preview, type the title, archive and clear', async ({ page, request }) => {
+  const before = await students(request);
+  await page.goto('/admin');
+  await page.getByLabel('Email', { exact: true }).fill('organizer@example.com');
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByRole('tab', { name: 'Settings' }).click();
+  await page.getByRole('button', { name: 'Start a new readathon…' }).click();
+  const dlg = page.getByRole('dialog', { name: 'Start a new readathon' });
+  await expect(dlg.locator('#rd-counts li').first()).toContainText(/\d+ student log links and donation codes/);
+  await expect(dlg.locator('#rd-archive')).toHaveText('Bishop Readathon data (archived 2026-10-09)');
+  const go = dlg.getByRole('button', { name: 'Archive and clear' });
+  await expect(go).toBeDisabled();
+  await dlg.getByLabel(/To confirm, type the readathon title/).fill('Bishop');
+  await expect(go).toBeDisabled();
+  // Cancel clears nothing.
+  await dlg.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dlg).toBeHidden();
+  expect((await students(request))[0].token).toBe(before[0].token);
+
+  await page.getByRole('button', { name: 'Start a new readathon…' }).click();
+  await expect(dlg.getByLabel(/To confirm/)).toHaveValue('');
+  await dlg.getByLabel(/To confirm/).fill('bishop readathon');
+  await expect(go).toBeEnabled();
+  await dlg.getByLabel(/To confirm/).press('Enter');
+  await expect(dlg.locator('#rd-result')).toContainText('Done. The old data is saved in Bishop Readathon data (archived 2026-10-09)');
+  await expect(dlg.locator('#rd-result')).toContainText('Click Sync roster');
+  await expect(go).toBeHidden();
+  await dlg.getByRole('button', { name: 'Close' }).click();
+  await expect(dlg).toBeHidden();
+
+  // Old links stop working; the settings form shows the cleared dates.
+  expect((await students(request)).every((s) => !s.token)).toBe(true);
+  await expect(page.locator('#s-start')).toHaveValue('');
+  await expect(page.locator('#s-title')).toHaveValue('Bishop Readathon');
+  await page.goto('/s/' + before[0].token);
+  await expect(page.getByRole('alert')).toBeVisible();
 });

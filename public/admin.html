@@ -170,6 +170,17 @@
             <span class="status" id="settings-status" role="status"></span>
           </div>
         </form>
+        <div class="card new-readathon no-print">
+          <h2>Start a new readathon</h2>
+          <p class="muted small">When this readathon is over, or before the next one: saves a copy of the data spreadsheet, then clears every
+            student's log link and donation code, logged minutes, books, family-email records and donations, so the next readathon starts empty.
+            Settings are kept, except that the dates are cleared and reading logs are unlocked. Old log links and donation pages stop working,
+            and donations made before today stop counting.</p>
+          <div class="row">
+            <button class="btn btn-danger" type="button" id="new-readathon">Start a new readathon…</button>
+            <span class="status" id="new-readathon-status" role="status"></span>
+          </div>
+        </div>
       </section>
     </div>
   </main>
@@ -184,6 +195,10 @@
       <div class="field">
         <label for="ep-pick">Preview the email for</label>
         <select id="ep-pick"></select>
+      </div>
+      <div class="row ep-one">
+        <button class="btn btn-small" type="button" id="ep-send-one">Send only to this address</button>
+        <span class="status" id="ep-one-status" role="status"></span>
       </div>
       <p class="small ep-subject"><b>Subject:</b> <span id="ep-subject"></span> <span class="spinner btn-spinner" id="ep-loading" hidden aria-label="Loading"></span></p>
       <iframe id="ep-frame" sandbox title="Email preview"></iframe>
@@ -200,6 +215,30 @@
         <span class="status grow" id="ep-send-status" role="status"></span>
         <button class="btn" value="cancel" id="ep-cancel" formnovalidate>Cancel</button>
         <button class="btn btn-primary" type="button" id="ep-send">Send all emails now</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- "Start a new readathon": what will be archived and cleared, confirmed by typing the title. -->
+  <dialog id="reset-dialog" class="email-preview" aria-labelledby="rd-heading">
+    <form method="dialog">
+      <h2 id="rd-heading">Start a new readathon</h2>
+      <div class="ep-wait" role="status"><span class="spinner" aria-hidden="true"></span><p>Counting what will be cleared…</p></div>
+      <div id="rd-body">
+        <p>First, a copy of the data spreadsheet is saved as <strong id="rd-archive"></strong>. Then these are cleared:</p>
+        <ul id="rd-counts"></ul>
+        <p class="small muted">Settings are kept; the start and end dates are cleared and reading logs are unlocked. Donations made before today
+          stop counting. The roster isn't changed. This can't be undone from the site, but the copy keeps everything.</p>
+        <div class="field">
+          <label for="rd-confirm">To confirm, type the readathon title: <strong id="rd-title"></strong></label>
+          <input id="rd-confirm" type="text" autocomplete="off" spellcheck="false">
+        </div>
+      </div>
+      <div id="rd-result" hidden></div>
+      <div class="row ep-actions">
+        <span class="status grow" id="rd-status" role="status"></span>
+        <button class="btn" value="cancel" id="rd-cancel" formnovalidate>Cancel</button>
+        <button class="btn btn-danger-solid" type="button" id="rd-go" disabled>Archive and clear</button>
       </div>
     </form>
   </dialog>

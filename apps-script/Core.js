@@ -42,6 +42,9 @@ var REPLY_TO_DOMAIN = 'bishopschoolpto.com';
 var DONATION_LINK_RE = /^https:\/\/(donate|buy)\.stripe\.com\/[A-Za-z0-9_]+$/;
 // The embedded donation form's Cloudflare Worker (worker/) tags its Checkout Sessions with this.
 var EMBEDDED_CHECKOUT_TAG = 'readathon.bishopschoolpto.com';
+// The school year starts on this month and day. Donation syncs count only payments made from
+// the start of the readathon's school year, so last year's donations don't carry over.
+var SCHOOL_YEAR_START_MONTH_DAY = '09-01';
 
 var DEFAULT_SETTINGS = {
   readathonTitle: 'Bishop Readathon',
@@ -86,11 +89,9 @@ var TOKEN_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012345
 var LOG_TOKEN_LENGTH = 8;
 var LOG_TOKEN_RE = new RegExp('^[A-Za-z0-9]{' + LOG_TOKEN_LENGTH + '}$');
 var MAX_BOOKS_PER_STUDENT = 300;
-var MAX_CONTACTS = 5;
 // Roster columns that hold family emails (headers compared lowercase, letters and digits only).
 var ROSTER_EMAIL_HEADER_RE = /^(email|emailaddress|contactemail|familyemail|parentemail|guardianemail)\d*$/;
 var ROSTER_EMAIL_HEADERS = ['Email 1', 'Email 2', 'Email 3'];
-var MAX_LINK_EMAILS_PER_DAY = 10; // per student, from the student page
 var EMAIL_RE = /^[^\s@<>()",;:]+@[^\s@<>()",;:]+\.[^\s@<>()",;:]+$/;
 var SEND_TIME_LIMIT_MS = 270000; // Apps Script stops a run at 6 minutes
 var AGG_CACHE_KEY = 'agg:v1';
@@ -619,7 +620,6 @@ var ACTIONS = {
       prefs: prefsOf(st.rec, s),
       books: booksFor(ctx, id),
       contacts: contactsFor(ctx, id).map(publicContact),
-      maxContacts: MAX_CONTACTS,
       donationTotalsEnabled: donationTotalsVisible(ctx),
       raised: donationTotalsVisible(ctx) ? agg.raised.byStudent[id] || 0 : undefined,
       weeklyUpdatesEnabled: s.weeklyUpdatesEnabled,
@@ -683,26 +683,6 @@ var ACTIONS = {
       saveRecord(ctx, loadTable(ctx, 'Students'), rec);
       return { prefs: prefsOf(rec, s) };
     });
-  },
-
-  /** Replaces the student's contact emails and emails the links to any new address. */
-  'student.setContacts': function (ctx, req) {
-    var list = validateContacts(req.contacts);
-    var st = null;
-    var added = ctx.store.withLock(function () {
-      st = requireStudent(ctx, req.token);
-      return saveContacts(ctx, st.info.studentId, list);
-    });
-    // Anyone with the log link can add addresses, so cap how many link emails it can trigger.
-    var key = 'linkmail:' + st.info.studentId + ':' + ctx.env.today();
-    var used = Number(cacheGet(ctx, key)) || 0;
-    var allowed = added.slice(0, Math.max(0, MAX_LINK_EMAILS_PER_DAY - used));
-    var result = deliverLinks(ctx, allowed.map(function (c) { return contactItem(ctx, c); }).filter(Boolean));
-    cachePut(ctx, key, used + allowed.length, 86400);
-    if (allowed.length < added.length) result.remaining += added.length - allowed.length;
-    delete result.quotaLeft; // organizers' business, not the student page's
-    result.contacts = contactsFor(ctx, st.info.studentId).map(publicContact);
-    return result;
   },
 
   'contact.unsubscribe': function (ctx, req) {
@@ -847,11 +827,7 @@ var ACTIONS = {
     var agg = getAggregates(ctx, false);
     var recById = {};
     loadTable(ctx, 'Students').records.forEach(function (r) { recById[str(r.studentId)] = r; });
-    var contactsById = {};
-    loadTable(ctx, 'Contacts').records.forEach(function (r) {
-      var id = str(r.studentId);
-      (contactsById[id] = contactsById[id] || []).push(r);
-    });
+    var contactsById = contactsByStudent(ctx);
     var bookCounts = {};
     loadTable(ctx, 'Books').records.forEach(function (b) {
       var id = str(b.studentId);
@@ -872,7 +848,7 @@ var ACTIONS = {
         days: e.days,
         books: bookCounts[st.studentId] || 0,
         raised: agg.raised.byStudent[st.studentId] || 0,
-        contacts: cleanContacts(contactsById[st.studentId] || []).map(publicContact),
+        contacts: rosterContacts(st, contactsById[st.studentId]).map(publicContact),
       };
     });
     var classes = Object.keys(agg.byClass).map(function (k) { return agg.byClass[k]; })
@@ -881,7 +857,6 @@ var ACTIONS = {
       adminEmail: admin.email,
       settings: s,
       defaults: DEFAULT_SETTINGS,
-      maxContacts: MAX_CONTACTS,
       emailQuotaLeft: emailQuotaLeft(ctx),
       donations: {
         total: agg.raised.total,
@@ -890,6 +865,8 @@ var ACTIONS = {
         linkMode: donateUrl(ctx, 'X') ? (/\/test_/.test(str(ctx.env.donationLinkUrl)) ? 'test' : 'live') : '',
         syncedAt: str(getStatusValue(ctx, 'donationsSyncedAt')),
         syncError: str(getStatusValue(ctx, 'donationsSyncError')),
+        since: donationsSince(ctx),
+        sinceReset: donationsSince(ctx) === str(getStatusValue(ctx, 'donationsSince')),
       },
       today: ctx.env.today(),
       // Links for organizers, who can already open these files ({roster, data}; null in local dev).
@@ -924,6 +901,50 @@ var ACTIONS = {
     });
   },
 
+  /** What "Start a new readathon" would archive and clear (admin.startNewReadathon). Changes nothing. */
+  'admin.previewNewReadathon': function (ctx, req) {
+    requireAdmin(ctx, req);
+    var s = getSettings(ctx);
+    var counts = {};
+    RESET_TABLES.forEach(function (name) { counts[name] = loadTable(ctx, name).records.length; });
+    return { title: s.readathonTitle, counts: counts, archiveName: archiveName(s, ctx.env.today()),
+      canArchive: !!ctx.store.archiveCopy };
+  },
+
+  /**
+   * Ends the current readathon's data: saves a copy of the data spreadsheet, then clears the
+   * Students, Minutes, Books, Contacts and Donations tabs (headers stay), counts donations only
+   * from today, clears the dates and unlocks reading logs. `confirm` must be the readathon's
+   * title. Nothing is cleared if the copy fails.
+   */
+  'admin.startNewReadathon': function (ctx, req) {
+    var admin = requireAdmin(ctx, req);
+    var s = getSettings(ctx);
+    if (str(req.confirm).trim().toLowerCase() !== str(s.readathonTitle).trim().toLowerCase()) {
+      throw new ApiError('Type the readathon title, "' + s.readathonTitle + '", to confirm.');
+    }
+    if (!ctx.store.archiveCopy) throw new ApiError('This copy of the app can\'t archive the data spreadsheet.', 500);
+    var today = ctx.env.today();
+    return ctx.store.withLock(function () {
+      var cleared = {};
+      RESET_TABLES.forEach(function (name) { cleared[name] = loadTable(ctx, name).records.length; });
+      var archive;
+      try {
+        archive = ctx.store.archiveCopy(archiveName(s, today));
+      } catch (err) {
+        throw new ApiError('Could not save a copy of the data spreadsheet, so nothing was cleared: ' + ((err && err.message) || err), 500);
+      }
+      RESET_TABLES.forEach(function (name) {
+        ctx.store.replaceRows(name, []);
+        delete ctx.memo['table:' + name];
+      });
+      putSettingsRows(ctx, { startDate: '', endDate: '', editsLocked: false, donationsSince: today });
+      invalidateAggregates(ctx);
+      ctx.env.log('New readathon started by ' + admin.email + '; archive: ' + archive.name);
+      return { archive: archive, cleared: cleared };
+    });
+  },
+
   'admin.syncRoster': function (ctx, req) {
     requireAdmin(ctx, req);
     return ctx.store.withLock(function () {
@@ -945,26 +966,10 @@ var ACTIONS = {
     });
   },
 
-  /** Like student.setContacts; sendLinks: false saves without emailing. */
-  'admin.setContacts': function (ctx, req) {
-    requireAdmin(ctx, req);
-    var list = validateContacts(req.contacts);
-    var id = str(req.studentId);
-    var added = ctx.store.withLock(function () {
-      if (!findStudentRecord(ctx, 'studentId', id)) throw new ApiError('Student not found.', 404);
-      return saveContacts(ctx, id, list);
-    });
-    var result = req.sendLinks === false ? { sent: 0, failed: [], remaining: 0 }
-      : deliverLinks(ctx, added.map(function (c) { return contactItem(ctx, c); }).filter(Boolean));
-    result.contacts = contactsFor(ctx, id).map(publicContact);
-    return result;
-  },
-
   /**
    * Emails each contact their student's log and donation links. With a
    * studentId, (re)sends to all of that student's contacts; otherwise sends to
-   * every contact who hasn't been sent the links yet (e.g. rows pasted into the
-   * Contacts tab).
+   * every contact who hasn't been sent the links yet (e.g. new roster emails).
    */
   /**
    * Sends the email a preview shows (same params as admin.previewEmails, plus `to`) to one address,
@@ -990,6 +995,44 @@ var ACTIONS = {
     return { to: to, quotaLeft: m.left() };
   },
 
+  /**
+   * Sends the real email (same params as admin.previewEmails, plus `email`) to that one address and
+   * records it as sent, whether or not the address was due one: kind 'links' sends its students' links,
+   * kind 'weekly' this week's update for the students it gets updates for.
+   */
+  'admin.sendToOne': function (ctx, req) {
+    requireAdmin(ctx, req);
+    var email = normEmail(req.email);
+    var weekly = req.kind === 'weekly';
+    ensureUnsubscribeKeys(ctx);
+    var items = [];
+    var follows = false;
+    getRoster(ctx).list.forEach(function (st) {
+      if (req.studentId && st.studentId !== str(req.studentId)) return;
+      contactsFor(ctx, st.studentId).forEach(function (c) {
+        if (normEmail(c.email) !== email) return;
+        follows = true;
+        if (weekly && !toBool(c.weeklyUpdates, false)) return;
+        var item = contactItem(ctx, c);
+        if (item) items.push(item);
+      });
+    });
+    if (!follows) throw new ApiError(email + ' is not a family email in the roster. Add it there, then Sync roster.', 404);
+    if (!items.length) {
+      throw new ApiError(weekly ? email + ' hasn\'t opted in to weekly updates.' : 'Sync roster first to create the links.');
+    }
+    if (!weekly) return deliverLinks(ctx, items);
+    var s = getSettings(ctx);
+    var today = ctx.env.today();
+    var plan = { today: today, final: !!(s.endDate && today >= s.endDate) };
+    var m = mailer(ctx);
+    if (!m.canSend()) throw new ApiError('The daily email limit has been reached. Try again tomorrow.', 429);
+    var msg = weeklyMessage(ctx, s, plan, { email: email, items: items });
+    if (!m.send(msg)) return { sent: 0, failed: [email], remaining: 0, quotaLeft: m.left() };
+    markContacts(ctx, items, 'lastUpdateSentAt', today);
+    return { sent: 1, failed: [], remaining: 0, quotaLeft: m.left() };
+  },
+
   'admin.emailLinks': function (ctx, req) {
     requireAdmin(ctx, req);
     ensureUnsubscribeKeys(ctx);
@@ -1007,7 +1050,6 @@ var ACTIONS = {
    *   kind 'weekly'                     this week's updates
    *   kind 'links'                      links to everyone not sent them yet
    *   kind 'links', studentId           resend one student's links
-   *   kind 'links', studentId, contacts what saving these (unsaved) addresses would send to the new ones
    * With anySample, when nobody is due an email, the sample is built for a family on file
    * (or a placeholder address) and `sampleOnly` is set.
    */
@@ -1027,8 +1069,6 @@ var ACTIONS = {
         plan = { today: today, final: !!(s.endDate && today >= s.endDate), groups: [] };
       }
       groups = plan.groups;
-    } else if (req.contacts) {
-      groups = groupByEmail(newContactItems(ctx, str(req.studentId), validateContacts(req.contacts)));
     } else {
       groups = groupByEmail(planLinks(ctx, str(req.studentId)));
     }
@@ -1107,94 +1147,34 @@ function isEmail(s) {
   return s.length <= 254 && EMAIL_RE.test(s);
 }
 
-/** Valid, de-duplicated contact rows, at most MAX_CONTACTS (organizers may paste extra rows into the sheet). */
-function cleanContacts(records) {
-  var seen = {};
-  return records.filter(function (r) {
+/** Contacts rows by studentId, then by address (the first row wins if the tab has duplicates). */
+function contactsByStudent(ctx) {
+  var out = {};
+  loadTable(ctx, 'Contacts').records.forEach(function (r) {
+    var id = str(r.studentId);
+    var mine = out[id] = out[id] || {};
     var email = normEmail(r.email);
-    if (!isEmail(email) || seen[email]) return false;
-    seen[email] = true;
-    return true;
-  }).slice(0, MAX_CONTACTS);
-}
-
-function contactsFor(ctx, studentId) {
-  return cleanContacts(loadTable(ctx, 'Contacts').records.filter(function (r) { return str(r.studentId) === studentId; }));
-}
-
-function publicContact(r) {
-  return { email: normEmail(r.email), weeklyUpdates: toBool(r.weeklyUpdates, false), linksSentAt: str(r.linksSentAt) };
-}
-
-function validateContacts(list) {
-  if (!Array.isArray(list)) throw new ApiError('Please send a list of contacts.');
-  var out = [];
-  var seen = {};
-  list.forEach(function (c) {
-    var email = normEmail(c && c.email);
-    if (!email || seen[email]) return;
-    if (!isEmail(email)) throw new ApiError('"' + email.slice(0, 80) + '" doesn\'t look like an email address.');
-    seen[email] = true;
-    out.push({ email: email, weeklyUpdates: toBool(c.weeklyUpdates, false) });
+    if (email && !mine[email]) mine[email] = r;
   });
-  if (out.length > MAX_CONTACTS) throw new ApiError('A student can have at most ' + MAX_CONTACTS + ' contact emails.');
   return out;
 }
 
 /**
- * Makes the student's Contacts rows match `list`: removes missing addresses,
- * updates the weekly flag, appends new ones. Returns the new rows. Call while
- * holding the lock.
+ * A roster student's Contacts rows, one per family email in their roster row, in roster order.
+ * The roster is the only source of addresses: rows for other addresses are ignored, and a roster
+ * address has no row (so gets no email) until Sync roster adds one.
  */
-function saveContacts(ctx, studentId, list) {
-  var table = loadTable(ctx, 'Contacts');
-  var wanted = {};
-  list.forEach(function (c) { wanted[c.email] = c; });
-  var seen = {};
-  var remove = [];
-  table.records.forEach(function (r) {
-    if (str(r.studentId) !== studentId) return;
-    var email = normEmail(r.email);
-    if (!wanted[email] || seen[email]) remove.push(r._i);
-    seen[email] = true;
-  });
-  if (remove.length) {
-    ctx.store.deleteRows('Contacts', remove);
-    delete ctx.memo['table:Contacts'];
-    table = loadTable(ctx, 'Contacts');
-  }
-  var now = ctx.env.now();
-  var added = [];
-  list.forEach(function (c) {
-    var rec = null;
-    table.records.forEach(function (r) {
-      if (str(r.studentId) === studentId && normEmail(r.email) === c.email) rec = r;
-    });
-    if (!rec) {
-      rec = { studentId: studentId, email: c.email, weeklyUpdates: c.weeklyUpdates,
-        unsubscribeKey: randomString(ctx.env, 24, TOKEN_ALPHABET), linksSentAt: '', lastUpdateSentAt: '', addedAt: now };
-      appendRecord(ctx, table, rec);
-      added.push(rec);
-    } else if (toBool(rec.weeklyUpdates, false) !== c.weeklyUpdates || !str(rec.unsubscribeKey)) {
-      rec.weeklyUpdates = c.weeklyUpdates;
-      if (!str(rec.unsubscribeKey)) rec.unsubscribeKey = randomString(ctx.env, 24, TOKEN_ALPHABET);
-      saveRecord(ctx, table, rec);
-    }
-  });
-  return added;
+function rosterContacts(st, rows) {
+  if (!st || !rows) return [];
+  return (st.emails || []).map(function (e) { return rows[e]; }).filter(Boolean);
 }
 
-/** Items for the addresses in `list` that the student doesn't have yet (what saving would email). */
-function newContactItems(ctx, studentId, list) {
-  var rec = findStudentRecord(ctx, 'studentId', studentId);
-  var info = rec && str(rec.token) ? getRoster(ctx).byId[studentId] : null;
-  if (!info) return [];
-  var existing = {};
-  contactsFor(ctx, studentId).forEach(function (c) { existing[normEmail(c.email)] = true; });
-  return list.filter(function (c) { return !existing[c.email]; }).map(function (c) {
-    return { studentId: studentId, email: c.email, weeklyUpdates: c.weeklyUpdates, unsubscribeKey: '',
-      student: withCode(info, rec), rec: rec };
-  });
+function contactsFor(ctx, studentId) {
+  return rosterContacts(getRoster(ctx).byId[studentId], contactsByStudent(ctx)[studentId]);
+}
+
+function publicContact(r) {
+  return { email: normEmail(r.email), weeklyUpdates: toBool(r.weeklyUpdates, false), linksSentAt: str(r.linksSentAt) };
 }
 
 /**
@@ -1226,37 +1206,36 @@ function sampleGroups(ctx, weekly) {
 }
 
 /**
- * Adds the roster's family emails to Contacts (links not sent yet, weekly updates off until the family opts in).
- * Only adds: addresses removed from the roster, or added by families, are left alone. A student already at
- * MAX_CONTACTS gets no more (counted as skipped). Call while holding the lock.
+ * Makes the Contacts tab match the roster's family emails: one row per student and roster address.
+ * Rows already there keep their state (weekly opt-in, unsubscribe key, when links and updates were sent);
+ * new ones start with weekly updates off and links not sent. Rows for any other address, or for students
+ * no longer in the roster, are deleted. Returns {added, removed}. Call while holding the lock.
  */
-function importRosterContacts(ctx, roster) {
+function syncRosterContacts(ctx, roster) {
   delete ctx.memo['table:Contacts'];
   var table = loadTable(ctx, 'Contacts');
-  var have = {};
-  table.records.forEach(function (r) {
-    var id = str(r.studentId);
-    (have[id] = have[id] || {})[normEmail(r.email)] = true;
-  });
+  var existing = contactsByStudent(ctx);
   var now = ctx.env.now();
+  var records = [];
   var added = 0;
-  var skipped = 0;
   roster.list.forEach(function (st) {
-    var mine = have[st.studentId] = have[st.studentId] || {};
+    var mine = existing[st.studentId] || {};
     (st.emails || []).forEach(function (email) {
-      if (mine[email]) return;
-      if (Object.keys(mine).length >= MAX_CONTACTS) { skipped++; return; }
-      mine[email] = true;
-      table.records.push({ studentId: st.studentId, email: email, weeklyUpdates: false,
-        unsubscribeKey: randomString(ctx.env, 24, TOKEN_ALPHABET), linksSentAt: '', lastUpdateSentAt: '', addedAt: now });
-      added++;
+      var r = mine[email];
+      if (!r) {
+        r = { studentId: st.studentId, email: email, weeklyUpdates: false,
+          unsubscribeKey: randomString(ctx.env, 24, TOKEN_ALPHABET), linksSentAt: '', lastUpdateSentAt: '', addedAt: now };
+        added++;
+      }
+      records.push(r);
     });
   });
-  if (added) {
-    ctx.store.replaceRows('Contacts', table.records.map(function (r) { return toRow(table, r); }));
+  var removed = table.records.length - (records.length - added);
+  if (added || removed) {
+    ctx.store.replaceRows('Contacts', records.map(function (r) { return toRow(table, r); }));
     delete ctx.memo['table:Contacts'];
   }
-  return { added: added, skipped: skipped };
+  return { added: added, removed: removed };
 }
 
 /** Rows pasted straight into the Contacts tab have no unsubscribe key yet; fill them in. */
@@ -1652,21 +1631,58 @@ function donationRow(session) {
  * time also picks up bank payments that clear later. No webhooks, because
  * Apps Script can't read the signature header needed to verify them.
  */
+// Cleared by "Start a new readathon". Settings stay (the organizer updates them for the new year).
+var RESET_TABLES = ['Students', 'Minutes', 'Books', 'Contacts', 'Donations'];
+
+function archiveName(settings, today) {
+  return settings.readathonTitle + ' data (archived ' + today + ')';
+}
+
+/**
+ * The first day (YYYY-MM-DD) donations count from: the start of the readathon's school year,
+ * or the day "Start a new readathon" last ran if that's later.
+ */
+function donationsSince(ctx) {
+  var since = schoolYearStart(getSettings(ctx), ctx.env.today());
+  var reset = str(getStatusValue(ctx, 'donationsSince'));
+  return isDateStr(reset) && reset > since ? reset : since;
+}
+
+/**
+ * First day (YYYY-MM-DD) of the school year the readathon is in: the September 1 on or before
+ * its start date, or before today when no start date is set.
+ */
+function schoolYearStart(settings, today) {
+  var d = str(settings.startDate) || today;
+  var year = Number(d.slice(0, 4));
+  if (d.slice(5) < SCHOOL_YEAR_START_MONTH_DAY) year--;
+  return year + '-' + SCHOOL_YEAR_START_MONTH_DAY;
+}
+
+/** Stripe's `created` time (Unix seconds) from which donations count: midnight UTC on schoolYearStart. */
+function donationsSinceSeconds(since) {
+  return Math.floor(Date.parse(since + 'T00:00:00Z') / 1000);
+}
+
 function syncDonations(ctx) {
   var linkId = str(ctx.env.stripePaymentLinkId);
   if (!ctx.env.stripeGet || !linkId) {
     throw new ApiError('Stripe isn\'t set up yet: add STRIPE_API_KEY and STRIPE_PAYMENT_LINK_ID in Apps Script.', 400);
   }
   var rows = [];
+  var since = donationsSince(ctx);
+  var sinceSeconds = donationsSinceSeconds(since);
   try {
     var after = '';
     for (var page = 0; page < STRIPE_MAX_PAGES; page++) {
-      var q = { status: 'complete', limit: 100, 'expand[]': 'data.payment_intent.latest_charge' };
+      // Only this school year's payments (Stripe filters by created time; checked again below).
+      var q = { status: 'complete', limit: 100, 'expand[]': 'data.payment_intent.latest_charge', 'created[gte]': sinceSeconds };
       if (after) q.starting_after = after;
       var res = ctx.env.stripeGet('/v1/checkout/sessions', q);
       (res.data || []).forEach(function (sess) {
         after = sess.id;
         var embedded = sess.metadata && str(sess.metadata.app) === EMBEDDED_CHECKOUT_TAG;
+        if (Number(sess.created) < sinceSeconds) return;
         if (str(sess.payment_link) === linkId || embedded) rows.push(donationRow(sess));
       });
       if (!res.has_more || !after) break;
@@ -1684,7 +1700,7 @@ function syncDonations(ctx) {
     putSettingsRows(ctx, { donationsSyncedAt: ctx.env.now(), donationsSyncError: '' });
     invalidateAggregates(ctx);
     var t = getAggregates(ctx, false).raised;
-    return { sessions: rows.length, donations: t.count, total: t.total, syncedAt: ctx.env.now() };
+    return { sessions: rows.length, donations: t.count, total: t.total, syncedAt: ctx.env.now(), since: since };
   });
 }
 
@@ -1774,10 +1790,10 @@ function syncRoster(ctx) {
     ctx.store.replaceRows('Contacts', contacts.records.map(function (r) { return toRow(contacts, r); }));
     delete ctx.memo['table:Contacts'];
   }
-  var imported = importRosterContacts(ctx, roster);
+  var contacts = syncRosterContacts(ctx, roster);
   var orphaned = table.records.filter(function (r) { return !roster.byId[str(r.studentId)]; }).length;
   return { created: created, updated: updated, reissued: reissuedCount, total: roster.list.length, orphaned: orphaned,
-    contactsAdded: imported.added, contactsSkipped: imported.skipped };
+    contactsAdded: contacts.added, contactsRemoved: contacts.removed };
 }
 
 if (typeof module !== 'undefined' && module.exports) {

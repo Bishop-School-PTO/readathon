@@ -169,9 +169,11 @@
       el.textContent = d.syncError;
     } else {
       el.className = 'small muted';
-      el.textContent = d.syncedAt ? 'Last synced ' + new Date(d.syncedAt).toLocaleString() + '. ' +
+      el.textContent = (d.syncedAt ? 'Last synced ' + new Date(d.syncedAt).toLocaleString() + '. ' +
         (data.settings.showDonationTotals ? 'Totals are shown on the site.' : 'Totals are hidden from the site (Settings).')
-        : 'Not synced yet.';
+        : 'Not synced yet.') +
+        (d.since ? ' Counting donations made since ' + RA.formatDate(d.since, { month: 'long', day: 'numeric', year: 'numeric' }) +
+          (d.sinceReset ? ', when a new readathon was started.' : ', the start of this readathon\'s school year.') : '');
     }
     $('sync-donations').hidden = !d.stripeConfigured;
   }
@@ -252,7 +254,7 @@
       if (s.token) {
         var toggle = document.createElement('button');
         toggle.className = 'btn btn-small';
-        toggle.textContent = s.contacts.length ? 'Emails (' + s.contacts.length + ')' : 'Add emails';
+        toggle.textContent = 'Emails (' + s.contacts.length + ')';
         toggle.title = s.contacts.map(function (c) { return c.email; }).join(', ');
         toggle.onclick = function () { toggleContacts(s, tr); };
         emailCell.appendChild(toggle);
@@ -275,7 +277,7 @@
     if (!rows.length) body.innerHTML = '<tr><td colspan="9" class="muted">No students match.</td></tr>';
   }
 
-  // Inline editor row for a student's family emails.
+  // Row under a student listing their family emails. They come from the roster; change them there, then Sync roster.
   function toggleContacts(s, tr) {
     var next = tr.nextElementSibling;
     if (next && next.classList.contains('contacts-editor')) return next.remove();
@@ -283,70 +285,22 @@
     row.className = 'contacts-editor';
     var td = document.createElement('td');
     td.colSpan = 9;
-    var html = '<form><p class="small muted" style="margin:0 0 .5rem">Family emails for <strong>' + RA.esc(s.firstName + ' ' + s.lastName) +
-      '</strong>. They get the log and donation links by email' + (data.settings.weeklyUpdatesEnabled ? ', and weekly updates if ticked' : '') + '.</p>';
-    for (var i = 0; i < data.maxContacts; i++) {
-      var c = s.contacts[i] || { email: '', weeklyUpdates: false };
-      html += '<div class="row contact-row"><input class="grow" type="email" maxlength="254" placeholder="name@example.com" aria-label="Family email ' + (i + 1) +
-        '" value="' + RA.esc(c.email) + '"><label class="toggle"><input type="checkbox"' + (c.weeklyUpdates ? ' checked' : '') +
-        '> Weekly updates</label><span class="muted small">' + (c.linksSentAt ? 'links sent ' + RA.esc(c.linksSentAt.slice(0, 10)) : c.email ? 'links not sent yet' : '') + '</span></div>';
-    }
-    html += '<label class="toggle"><input type="checkbox" name="sendLinks" checked> Email the links to new addresses</label>' +
-      '<div class="row"><button class="btn btn-primary btn-small" type="submit">Save emails</button>' +
-      (s.contacts.length ? '<button class="btn btn-small" type="button" data-act="resend">Resend links to all</button>' : '') +
-      '<span class="status" role="status"></span></div></form>';
+    var html = '<p class="small muted" style="margin:0 0 .5rem">Family emails for <strong>' + RA.esc(s.firstName + ' ' + s.lastName) +
+      '</strong>, from the roster. They get the log and donation links by email' +
+      (data.settings.weeklyUpdatesEnabled ? ', and weekly updates if opted in' : '') +
+      '. To change them, edit the roster spreadsheet, then click <strong>Sync roster</strong>.</p>';
+    html += s.contacts.length ? '<ul class="contact-list">' + s.contacts.map(function (c) {
+      return '<li><span class="contact-email">' + RA.esc(c.email) + '</span> <span class="muted small">' +
+        [c.linksSentAt ? 'links sent ' + RA.esc(c.linksSentAt.slice(0, 10)) : 'links not sent yet',
+          data.settings.weeklyUpdatesEnabled ? (c.weeklyUpdates ? 'weekly updates on' : 'weekly updates off') : ''].filter(Boolean).join(' · ') +
+        '</span></li>';
+    }).join('') + '</ul>' : '<p class="small" style="margin:0 0 .5rem">No family emails in the roster for this student.</p>';
+    html += '<div class="row">' + (s.contacts.length ? '<button class="btn btn-small" type="button" data-act="resend">Resend links to all</button>' : '') +
+      '<span class="status" role="status"></span></div>';
     td.innerHTML = html;
     row.appendChild(td);
     tr.after(row);
-    var form = td.querySelector('form');
     var status = td.querySelector('.status');
-    form.onsubmit = async function (e) {
-      e.preventDefault();
-      var saveBtn = form.querySelector('button[type=submit]');
-      var contacts = Array.prototype.map.call(td.querySelectorAll('.contact-row'), function (r) {
-        return { email: r.querySelector('input[type=email]').value.trim(), weeklyUpdates: r.querySelector('input[type=checkbox]').checked };
-      });
-      var sendLinks = form.elements.sendLinks.checked;
-      var save = async function () {
-        var r = await adminApi('admin.setContacts', { studentId: s.studentId, contacts: contacts, sendLinks: sendLinks });
-        s.contacts = r.contacts;
-        renderQuota(r.quotaLeft);
-        filterStudents();
-        var newTr = Array.prototype.find.call($('student-rows').children, function (x) { return x.dataset.studentId === s.studentId; });
-        if (newTr) {
-          toggleContacts(s, newTr);
-          setStatus(newTr.nextElementSibling.querySelector('.status'), 'Saved ✓' + sendSummary(r), !r.failed.length && !r.remaining);
-        }
-      };
-      var done = busy(saveBtn, sendLinks ? 'Loading preview…' : 'Saving…');
-      try {
-        if (sendLinks) {
-          // New addresses get the links email: show it first, and save + send only from the preview.
-          var params = { kind: 'links', studentId: s.studentId, contacts: contacts };
-          var dlg = openPreviewLoading('links');
-          var p;
-          try {
-            p = await adminApi('admin.previewEmails', params);
-          } finally {
-            if (!dlg.open) p = null; // cancelled while loading
-            else if (!p || !p.emails) dlg.close();
-          }
-          if (!p) return setStatus(status, 'Not saved.', false);
-          renderQuota(p.quotaLeft);
-          if (p.emails) {
-            done();
-            var result = await showPreview(params, p, { sendLabel: 'Save and send all emails now', onSend: save });
-            if (result !== 'sent') setStatus(status, 'Not saved.', false);
-            return;
-          }
-        }
-        await save();
-      } catch (err) {
-        setStatus(status, err.message, false);
-      } finally {
-        done();
-      }
-    };
     var resend = td.querySelector('[data-act=resend]');
     if (resend) resend.onclick = function () {
       openPreview(resend, { kind: 'links', studentId: s.studentId }, status, async function () {
@@ -356,6 +310,95 @@
       });
     };
   }
+
+  // --- Start a new readathon --------------------------------------------------
+  // Archives the data spreadsheet and clears last year's data, after a preview and typing the title.
+
+  var RESET_LABELS = {
+    Students: 'student log links and donation codes',
+    Minutes: 'days of logged minutes',
+    Books: 'books on reading lists',
+    Contacts: 'family email records (weekly opt-ins and when emails were sent)',
+    Donations: 'donations copied from Stripe',
+  };
+
+  $('new-readathon').onclick = async function () {
+    var btn = $('new-readathon');
+    var dlg = $('reset-dialog');
+    var go = $('rd-go');
+    var cancel = $('rd-cancel');
+    var input = $('rd-confirm');
+    var done = busy(btn, 'Loading…');
+    setStatus($('new-readathon-status'), '', true);
+    setStatus($('rd-status'), '', true);
+    $('rd-body').hidden = false;
+    $('rd-result').hidden = true;
+    go.hidden = false;
+    go.disabled = true;
+    cancel.textContent = 'Cancel';
+    input.value = '';
+    dlg.classList.add('ep-is-loading');
+    dlg.returnValue = '';
+    dlg.showModal();
+    var p;
+    try {
+      p = await adminApi('admin.previewNewReadathon');
+    } catch (err) {
+      if (dlg.open) dlg.close();
+      return setStatus($('new-readathon-status'), err.message, false);
+    } finally {
+      done();
+    }
+    if (!dlg.open) return; // cancelled while loading
+    dlg.classList.remove('ep-is-loading');
+    $('rd-archive').textContent = p.archiveName;
+    $('rd-title').textContent = p.title;
+    $('rd-counts').innerHTML = Object.keys(RESET_LABELS).map(function (k) {
+      return '<li><strong>' + RA.fmt(p.counts[k] || 0) + '</strong> ' + RA.esc(RESET_LABELS[k]) + '</li>';
+    }).join('');
+    function matches() { return input.value.trim().toLowerCase() === String(p.title).trim().toLowerCase(); }
+    input.oninput = function () { go.disabled = !matches(); };
+    // Enter confirms when the title matches (the form's default button would cancel).
+    input.onkeydown = function (e) {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      if (matches() && !go.disabled) run();
+    };
+    go.onclick = run;
+    input.focus();
+
+    async function run() {
+      var restore = busy(go, 'Archiving and clearing…');
+      cancel.disabled = true;
+      input.disabled = true;
+      try {
+        var r = await adminApi('admin.startNewReadathon', { confirm: input.value });
+        restore();
+        go.hidden = true;
+        cancel.textContent = 'Close';
+        $('rd-body').hidden = true;
+        var copy = r.archive.url
+          ? '<a href="' + RA.esc(r.archive.url) + '" target="_blank" rel="noopener">' + RA.esc(r.archive.name) + ' ↗</a>'
+          : '<strong>' + RA.esc(r.archive.name) + '</strong>';
+        $('rd-result').innerHTML = '<p class="status ok">Done. The old data is saved in ' + copy +
+          ' (in the Google Drive of the account that runs the app, shared with the organizers).</p>' +
+          '<p>Cleared ' + RA.fmt(r.cleared.Students) + ' student link(s), ' + RA.fmt(r.cleared.Minutes) + ' day(s) of minutes, ' +
+          RA.fmt(r.cleared.Books) + ' book(s), ' + RA.fmt(r.cleared.Contacts) + ' family email record(s) and ' +
+          RA.fmt(r.cleared.Donations) + ' donation(s).</p><p><strong>Next:</strong></p><ol>' +
+          '<li>Put this year\'s students and family emails in the roster spreadsheet.</li>' +
+          '<li>Set the title, dates and goal under <strong>Settings</strong>, then <strong>Save settings</strong>.</li>' +
+          '<li>Click <strong>Sync roster</strong> under Students &amp; links for new links.</li></ol>';
+        $('rd-result').hidden = false;
+        await load();
+      } catch (err) {
+        restore();
+        setStatus($('rd-status'), err.message, false);
+      } finally {
+        cancel.disabled = false;
+        input.disabled = false;
+      }
+    }
+  };
 
   // --- Email quota -----------------------------------------------------------
   // Google limits how many emails the script's account can send per day, so
@@ -436,26 +479,40 @@
   function showPreview(params, p, opts) {
     var dlg = $('email-preview');
     $('ep-title').textContent = previewTitle(params.kind);
-    var summary = p.emails ? RA.fmt(p.emails) + ' email(s) to the families of ' + RA.fmt(p.students) + ' student(s).'
-      : (p.skipped || 'Nobody is due one right now.');
-    if (p.sampleOnly) summary += ' Showing a sample' + (p.recipients[0] === 'family@example.com' ? ' (no family emails on file yet).' : ' for families on file.');
-    $('ep-summary').textContent = summary;
-    var quota = '';
-    if (p.quotaLeft !== null) {
-      quota = 'Emails left today: ' + RA.fmt(p.quotaLeft) + '.';
-      if (p.emails > p.quotaLeft) {
-        quota += ' Only ' + RA.fmt(p.quotaLeft) + ' can go out today. Send again tomorrow for the rest; ' +
-          'families who already got theirs are skipped.';
-      }
-    }
-    $('ep-quota').textContent = quota;
-    $('ep-quota').className = 'small' + (p.quotaLeft !== null && p.emails > p.quotaLeft ? ' status err' : ' muted');
-
     var pick = $('ep-pick');
-    pick.innerHTML = p.recipients.slice().sort().map(function (e) { return '<option>' + RA.esc(e) + '</option>'; }).join('');
-    showSample(p.sample);
+    var sendBtn = $('ep-send');
+    var sendOne = $('ep-send-one');
+    setStatus($('ep-one-status'), '', true);
+    fill(p);
+
+    // The counts, recipients and buttons for preview `p` (again after a send to one address).
+    function fill(p) {
+      var summary = p.emails ? RA.fmt(p.emails) + ' email(s) to the families of ' + RA.fmt(p.students) + ' student(s).'
+        : (p.skipped || 'Nobody is due one right now.');
+      if (p.sampleOnly) summary += ' Showing a sample' + (p.recipients[0] === 'family@example.com' ? ' (no family emails on file yet).' : ' for families on file.');
+      $('ep-summary').textContent = summary;
+      var quota = '';
+      if (p.quotaLeft !== null) {
+        quota = 'Emails left today: ' + RA.fmt(p.quotaLeft) + '.';
+        if (p.emails > p.quotaLeft) {
+          quota += ' Only ' + RA.fmt(p.quotaLeft) + ' can go out today. Send again tomorrow for the rest; ' +
+            'families who already got theirs are skipped.';
+        }
+      }
+      $('ep-quota').textContent = quota;
+      $('ep-quota').className = 'small' + (p.quotaLeft !== null && p.emails > p.quotaLeft ? ' status err' : ' muted');
+
+      pick.innerHTML = p.recipients.slice().sort().map(function (e) { return '<option>' + RA.esc(e) + '</option>'; }).join('');
+      showSample(p.sample);
+      // The placeholder sample (no family emails yet) can't be sent for real.
+      sendOne.hidden = !!(p.sampleOnly && p.recipients[0] === 'family@example.com');
+      sendBtn.disabled = !p.emails;
+      sendBtn.title = p.emails ? 'Send ' + RA.fmt(p.emails) + ' email(s) now' : 'Nobody is due this email right now';
+    }
+
     pick.onchange = async function () {
       var email = pick.value;
+      setStatus($('ep-one-status'), '', true);
       $('ep-loading').hidden = false;
       $('ep-frame').classList.add('is-loading');
       try {
@@ -496,10 +553,26 @@
       if (!$('ep-test-send').disabled) sendTest();
     };
 
-    var sendBtn = $('ep-send');
+    // The real email, to the address picked above only; it then counts as sent for that address.
+    sendOne.onclick = async function () {
+      var email = pick.value;
+      var done = busy(sendOne, 'Sending…');
+      try {
+        var r = await adminApi('admin.sendToOne', Object.assign({}, params, { email: email }));
+        renderQuota(r.quotaLeft);
+        if (r.failed.length || !r.sent) throw new Error('Could not send to ' + email + '. Try again later.');
+        var q = await adminApi('admin.previewEmails', Object.assign({}, params, { sampleEmail: email }));
+        fill(q);
+        if (q.recipients.indexOf(email) >= 0) pick.value = email;
+        setStatus($('ep-one-status'), 'Sent to ' + email + ' ✓', true);
+      } catch (err) {
+        setStatus($('ep-one-status'), err.message, false);
+      } finally {
+        done();
+      }
+    };
+
     sendBtn.textContent = opts.sendLabel || 'Send all emails now';
-    sendBtn.disabled = !p.emails;
-    sendBtn.title = p.emails ? 'Send ' + RA.fmt(p.emails) + ' email(s) now' : 'Nobody is due this email right now';
     setStatus($('ep-send-status'), '', true);
     var result = 'cancel';
     sendBtn.onclick = async function () {
@@ -596,7 +669,7 @@
         (r.reissued ? ', ' + r.reissued + ' old long log link(s) replaced with short ones (the old links no longer work; use <strong>Settings → Preview link emails</strong> to send the new ones)' : '') +
         (r.orphaned ? ', ' + r.orphaned + ' student(s) no longer in the roster (their data is kept)' : '') + '.' +
         (r.contactsAdded ? ' ' + r.contactsAdded + ' family email(s) added from the roster; use <strong>Settings → Preview link emails</strong> to send them their links.' : '') +
-        (r.contactsSkipped ? ' ' + r.contactsSkipped + ' roster email(s) skipped because the student already has ' + data.maxContacts + ' family emails.' : '') +
+        (r.contactsRemoved ? ' ' + r.contactsRemoved + ' family email(s) no longer in the roster were removed; they get no more emails.' : '') +
         '</div>';
     } catch (err) {
       $('sync-notice').innerHTML = '<div class="notice error" style="margin:1rem 0 0">' + RA.esc(err.message) + '</div>';

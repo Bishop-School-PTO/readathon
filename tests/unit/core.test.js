@@ -27,7 +27,8 @@ const TOKENS = {
 };
 const ADMIN = { idToken: 'organizer' };
 
-function setup(today = '2026-10-09', roster = ROSTER) {
+function setup(today = '2026-10-09', rosterIn = ROSTER) {
+  const roster = JSON.parse(JSON.stringify(rosterIn));
   const store = createFileStore(null, roster, ['organizer@example.com', 'cochair@example.com']);
   const outbox = [];
   const env = {
@@ -49,8 +50,10 @@ function setup(today = '2026-10-09', roster = ROSTER) {
       assert.strictEqual(path, '/v1/checkout/sessions');
       assert.strictEqual(q.payment_link, undefined); // all sessions: the link's and the embedded form's
       assert.strictEqual(q.status, 'complete');
-      const start = q.starting_after ? env.sessions.findIndex((x) => x.id === q.starting_after) + 1 : 0;
-      return { data: env.sessions.slice(start, start + 2), has_more: start + 2 < env.sessions.length };
+      // Like Stripe, honors created[gte] when env.stripeIgnoresCreated isn't set.
+      const list = env.sessions.filter((x) => env.stripeIgnoresCreated || !q['created[gte]'] || x.created >= q['created[gte]']);
+      const start = q.starting_after ? list.findIndex((x) => x.id === q.starting_after) + 1 : 0;
+      return { data: list.slice(start, start + 2), has_more: start + 2 < list.length };
     },
     stripePaymentLinkId: 'plink_test',
     donationLinkUrl: 'https://donate.stripe.com/test_abc123',
@@ -67,7 +70,27 @@ function setup(today = '2026-10-09', roster = ROSTER) {
   ok('admin.saveSettings', { ...ADMIN, settings: { startDate: '2026-10-05', endDate: '2026-10-15' } });
   ok('admin.syncRoster', ADMIN);
   const students = ok('admin.overview', ADMIN).students;
-  return { store, env, call, ok, students, outbox };
+  // Family emails live only in the roster: puts these addresses in the student's roster row
+  // (replacing any there) and syncs. weeklyUpdates, when given, is set in the Contacts tab
+  // (organizers can edit that column; families can't opt in from the site).
+  const setContacts = (studentId, contacts) => {
+    roster.headers.forEach((h, i) => {
+      if (/email/i.test(h)) roster.rows.forEach((row) => { if (String(row[0]) === String(studentId)) row[i] = ''; });
+    });
+    contacts.forEach((_, i) => { if (!roster.headers.includes('Email ' + (i + 1))) roster.headers.push('Email ' + (i + 1)); });
+    const row = roster.rows.find((r) => String(r[0]) === String(studentId));
+    contacts.forEach((c, i) => { row[roster.headers.indexOf('Email ' + (i + 1))] = c.email; });
+    const r = ok('admin.syncRoster', ADMIN);
+    const t = store.db.tables.Contacts;
+    const col = (name) => t.headers.indexOf(name);
+    contacts.forEach((c) => {
+      if (!('weeklyUpdates' in c)) return;
+      const hit = t.rows.find((x) => String(x[col('studentId')]) === String(studentId) && x[col('email')] === c.email.trim().toLowerCase());
+      if (hit) hit[col('weeklyUpdates')] = c.weeklyUpdates;
+    });
+    return r;
+  };
+  return { store, env, call, ok, students, outbox, setContacts };
 }
 
 test('sync gives each student a unique token and short code', () => {
@@ -92,9 +115,9 @@ test('sync is idempotent', () => {
 });
 
 test('sync replaces log links of an older length (12 or 24 characters), and the old ones stop working', () => {
-  const { store, ok, call, students, outbox } = setup();
+  const { store, ok, call, students, outbox, setContacts } = setup();
   const s = students[0];
-  ok('admin.setContacts', { ...ADMIN, studentId: s.studentId, contacts: [{ email: 'mom@example.com' }] });
+  setContacts(s.studentId, [{ email: 'mom@example.com' }]);
   ok('admin.emailLinks', ADMIN);
   assert.strictEqual(outbox.length, 1);
 
@@ -124,40 +147,36 @@ test('sync replaces log links of an older length (12 or 24 characters), and the 
   assert.strictEqual(ok('admin.syncRoster', ADMIN).reissued, 0);
 });
 
-test('sync adds the roster\'s family email columns as contacts, without removing or emailing', () => {
+test('sync makes the Contacts tab match the roster\'s family email columns, without emailing', () => {
   const roster = {
     headers: [...ROSTER.headers, 'Email 1', 'Email 2', 'Parent Email 3'],
     rows: ROSTER.rows.map((r, i) => [...r, ...(i === 0 ? ['Mom@Example.com', 'not-an-email', 'dad@example.com; aunt@example.com'] : ['', '', ''])]),
   };
-  const { ok, outbox, students } = setup('2026-10-09', roster);
+  const { ok, store, outbox, students, setContacts } = setup('2026-10-09', roster);
   const a = students[0];
   assert.deepStrictEqual(a.contacts.map((c) => [c.email, c.weeklyUpdates, c.linksSentAt]),
     [['mom@example.com', false, ''], ['dad@example.com', false, ''], ['aunt@example.com', false, '']]);
   assert.ok(students.slice(1).every((s) => !s.contacts.length));
   assert.strictEqual(outbox.length, 0); // sync never emails
 
-  // A family-added address and a removed roster address are both kept; re-syncing adds nothing twice.
-  ok('admin.setContacts', { ...ADMIN, studentId: a.studentId, sendLinks: false,
-    contacts: [{ email: 'mom@example.com', weeklyUpdates: true }, { email: 'dad@example.com' }, { email: 'aunt@example.com' }, { email: 'gran@example.com' }] });
   let r = ok('admin.syncRoster', ADMIN);
-  assert.deepStrictEqual([r.contactsAdded, r.contactsSkipped], [0, 0]);
-  const after = ok('admin.overview', ADMIN).students[0].contacts;
-  assert.deepStrictEqual(after.map((c) => c.email), ['mom@example.com', 'dad@example.com', 'aunt@example.com', 'gran@example.com']);
-  assert.strictEqual(after[0].weeklyUpdates, true); // the family's choice survives a sync
-  assert.strictEqual(ok('admin.previewEmails', { ...ADMIN, kind: 'links' }).emails, 4); // due their links
-});
+  assert.deepStrictEqual([r.contactsAdded, r.contactsRemoved], [0, 0]); // nothing twice
 
-test('roster emails beyond the 5-contact limit are skipped and counted', () => {
-  const roster = { headers: [...ROSTER.headers, 'Email 1', 'Email 2', 'Email 3'],
-    rows: ROSTER.rows.map((r) => [...r, 'a@example.com', 'b@example.com', 'c@example.com']) };
-  const { ok, students } = setup('2026-10-09', roster);
-  const id = students[0].studentId;
-  ok('admin.setContacts', { ...ADMIN, studentId: id, sendLinks: false,
-    contacts: ['a', 'b', 'c', 'd', 'e'].map((x) => ({ email: x + '@example.com' })) });
-  roster.rows[0][roster.headers.indexOf('Email 3')] = 'f@example.com'; // the roster gains a new address
-  const r = ok('admin.syncRoster', ADMIN);
-  assert.deepStrictEqual([r.contactsAdded, r.contactsSkipped], [0, 1]);
-  assert.strictEqual(ok('admin.overview', ADMIN).students[0].contacts.length, 5);
+  // Rows typed into the Contacts tab for addresses not in the roster are ignored, then removed by a sync.
+  store.appendRows('Contacts', [[a.studentId, 'pasted@example.com', 'TRUE', '', '', '', '']]);
+  assert.deepStrictEqual(ok('admin.overview', ADMIN).students[0].contacts.map((c) => c.email),
+    ['mom@example.com', 'dad@example.com', 'aunt@example.com']);
+  assert.strictEqual(ok('admin.previewEmails', { ...ADMIN, kind: 'links' }).emails, 3);
+  setContacts(a.studentId, [{ email: 'mom@example.com', weeklyUpdates: true }, { email: 'dad@example.com' }, { email: 'aunt@example.com' }]);
+  ok('admin.emailLinks', ADMIN);
+
+  // An address's opt-in and sent state survive a sync; addresses dropped from the roster are removed.
+  r = setContacts(a.studentId, [{ email: 'gran@example.com' }, { email: 'mom@example.com' }]);
+  assert.deepStrictEqual([r.contactsAdded, r.contactsRemoved], [1, 2]);
+  assert.deepStrictEqual(ok('admin.overview', ADMIN).students[0].contacts.map((c) => [c.email, c.weeklyUpdates, !!c.linksSentAt]),
+    [['gran@example.com', false, false], ['mom@example.com', true, true]]);
+  assert.strictEqual(store.db.tables.Contacts.rows.length, 2);
+  assert.strictEqual(ok('admin.previewEmails', { ...ADMIN, kind: 'links' }).emails, 1); // only gran is due links
 });
 
 test('student logs minutes for today and past days, totals add up', () => {
@@ -249,7 +268,7 @@ test('the donate button is the Stripe link from Script Properties, tagged with t
 });
 
 test('organizers cannot change where email links point or send replies off the PTO domain', () => {
-  const { ok, call, store, students, outbox } = setup();
+  const { ok, call, store, students, outbox, setContacts } = setup();
   // Old settings that used to be editable are ignored, whether saved or typed into the sheet.
   ok('admin.saveSettings', { ...ADMIN, settings: { siteUrl: 'https://evil.example', donationWidgetHtml: '<script>x</script>' } });
   store.appendRows('Settings', [['siteUrl', 'https://evil.example']]);
@@ -264,7 +283,8 @@ test('organizers cannot change where email links point or send replies off the P
   store.appendRows('Settings', [['emailReplyTo', 'thief@gmail.com']]);
   assert.strictEqual(ok('admin.overview', ADMIN).settings.emailReplyTo, '');
 
-  ok('admin.setContacts', { ...ADMIN, studentId: students[0].studentId, contacts: [{ email: 'mom@example.com' }] });
+  setContacts(students[0].studentId, [{ email: 'mom@example.com' }]);
+  ok('admin.emailLinks', ADMIN);
   assert.strictEqual(outbox.length, 1);
   assert.strictEqual(outbox[0].replyTo, undefined);
   assert.ok(outbox[0].body.includes('https://readathon.bishopschoolpto.com/s/'));
@@ -313,15 +333,18 @@ test('admin sign-in fails closed when GOOGLE_CLIENT_ID is not configured', () =>
   assert.match(r.error, /GOOGLE_CLIENT_ID/);
 });
 
-test('contacts: up to 5 emails per student, new ones get the log and donation links', () => {
-  const { ok, call, students, outbox } = setup();
+test('family emails come from the roster: the student page shows them read-only, and they get the links', () => {
+  const { ok, call, students, outbox, setContacts } = setup();
   const s = students[1];
-  let r = ok('student.setContacts', { token: s.token, contacts: [
-    { email: ' Mom@Example.com ', weeklyUpdates: true }, { email: 'dad@example.com' }, { email: '' },
-  ] });
-  assert.deepStrictEqual(r.contacts.map((c) => [c.email, c.weeklyUpdates]), [['mom@example.com', true], ['dad@example.com', false]]);
-  assert.strictEqual(r.sent, 2);
-  assert.ok(r.contacts.every((c) => c.linksSentAt));
+  setContacts(s.studentId, [{ email: ' Mom@Example.com ', weeklyUpdates: true }, { email: 'dad@example.com' }]);
+  assert.deepStrictEqual(ok('student.get', { token: s.token }).contacts.map((c) => [c.email, c.weeklyUpdates]),
+    [['mom@example.com', true], ['dad@example.com', false]]);
+  // Nobody can add or change addresses through the site.
+  assert.match(call('student.setContacts', { token: s.token, contacts: [{ email: 'x@example.com' }] }).error, /Unknown action/);
+  assert.match(call('admin.setContacts', { ...ADMIN, studentId: s.studentId, contacts: [] }).error, /Unknown action/);
+  assert.strictEqual(ok('donation.get', { code: s.code }).contacts, undefined);
+
+  assert.strictEqual(ok('admin.emailLinks', ADMIN).sent, 2);
   assert.deepStrictEqual(outbox.map((m) => m.to), ['mom@example.com', 'dad@example.com']);
   const mail = outbox[0];
   assert.match(mail.subject, /^Jordan's Bishop Readathon links$/);
@@ -329,76 +352,38 @@ test('contacts: up to 5 emails per student, new ones get the log and donation li
   assert.ok(mail.htmlBody.includes('https://readathon.bishopschoolpto.com/d/' + s.code));
   assert.match(mail.body, /unsubscribe\.html\?k=[A-Za-z0-9]{24}/); // subscribed to weekly updates
   assert.doesNotMatch(outbox[1].body, /unsubscribe/);
-
-  // Changing only the weekly flag, or re-saving, doesn't email again; a new address does.
-  r = ok('student.setContacts', { token: s.token, contacts: [
-    { email: 'mom@example.com', weeklyUpdates: false }, { email: 'dad@example.com', weeklyUpdates: true }, { email: 'gran@example.com' },
-  ] });
-  assert.strictEqual(r.sent, 1);
-  assert.strictEqual(outbox.length, 3);
-  assert.deepStrictEqual(r.contacts.map((c) => c.weeklyUpdates), [false, true, false]);
-
-  assert.match(call('student.setContacts', { token: s.token, contacts: [
-    { email: 'a@example.com' }, { email: 'b@example.com' }, { email: 'c@example.com' }, { email: 'd@example.com' },
-    { email: 'e@example.com' }, { email: 'f@example.com' },
-  ] }).error, /at most 5/);
-  assert.match(call('student.setContacts', { token: s.token, contacts: [{ email: 'not-an-email' }] }).error, /doesn't look like an email/);
-
-  r = ok('student.setContacts', { token: s.token, contacts: [{ email: 'dad@example.com', weeklyUpdates: true }] });
-  assert.deepStrictEqual(r.contacts.map((c) => c.email), ['dad@example.com']);
-  assert.strictEqual(ok('student.get', { token: s.token }).contacts.length, 1);
-  assert.deepStrictEqual(ok('admin.overview', ADMIN).students[1].contacts.map((c) => c.email), ['dad@example.com']);
-  assert.strictEqual(ok('donation.get', { code: s.code }).contacts, undefined);
+  assert.ok(ok('student.get', { token: s.token }).contacts.every((c) => c.linksSentAt));
 });
 
-test('the student page can only trigger a few link emails per day', () => {
-  const { ok, students, outbox } = setup();
-  const t = students[0].token;
-  for (let i = 0; i < 6; i++) {
-    ok('student.setContacts', { token: t, contacts: [{ email: `a${i}@example.com` }, { email: `b${i}@example.com` }] });
-  }
-  assert.strictEqual(outbox.length, 10);
-});
-
-test('organizers manage contacts and (re)send link emails', () => {
-  const { ok, call, store, students, outbox } = setup();
+test('organizers (re)send link emails, only to the roster\'s family emails', () => {
+  const { ok, call, store, students, outbox, setContacts } = setup();
   const [a, b] = students;
-  let r = ok('admin.setContacts', { ...ADMIN, studentId: a.studentId, sendLinks: false, contacts: [{ email: 'p@example.com' }] });
-  assert.strictEqual(r.sent, 0);
-  assert.strictEqual(outbox.length, 0);
-  // Rows pasted straight into the Contacts tab, including a bad address and a 6th address.
-  store.appendRows('Contacts', [
-    [b.studentId, 'Q@example.com', 'yes', '', '', '', ''],
-    [b.studentId, 'bounce@example.com', '', '', '', '', ''],
-    [b.studentId, 'junk', '', '', '', '', ''],
-    [b.studentId, 'r@example.com', '', '', '', '', ''],
-    [b.studentId, 's@example.com', '', '', '', '', ''],
-    [b.studentId, 't@example.com', '', '', '', '', ''],
-    [b.studentId, 'u@example.com', '', '', '', '', ''],
-  ]);
-  r = ok('admin.emailLinks', ADMIN); // everyone not emailed yet
-  assert.strictEqual(r.sent, 5);
+  setContacts(a.studentId, [{ email: 'p@example.com' }]);
+  // Invalid roster entries are dropped.
+  setContacts(b.studentId, [{ email: 'Q@example.com', weeklyUpdates: true }, { email: 'bounce@example.com' }, { email: 'junk' }, { email: 'r@example.com' }]);
+  // A row typed into the Contacts tab for an address not in the roster gets nothing.
+  store.appendRows('Contacts', [[b.studentId, 'extra@example.com', '', '', '', '', '']]);
+  const r = ok('admin.emailLinks', ADMIN); // everyone not emailed yet
+  assert.strictEqual(r.sent, 3);
   assert.deepStrictEqual(r.failed, ['bounce@example.com']);
-  assert.deepStrictEqual(outbox.map((m) => m.to).sort(),
-    ['p@example.com', 'q@example.com', 'r@example.com', 's@example.com', 't@example.com']); // u is over the limit
+  assert.deepStrictEqual(outbox.map((m) => m.to).sort(), ['p@example.com', 'q@example.com', 'r@example.com']);
   assert.match(outbox.find((m) => m.to === 'q@example.com').body, /unsubscribe\.html\?k=[A-Za-z0-9]{24}/);
   assert.strictEqual(ok('admin.emailLinks', ADMIN).sent, 0); // only the bounced one is left, and it fails again
   assert.strictEqual(ok('admin.emailLinks', { ...ADMIN, studentId: a.studentId }).sent, 1); // explicit resend
   assert.strictEqual(call('admin.emailLinks', { idToken: 'stranger' }).status, 403);
-  assert.strictEqual(call('admin.setContacts', { ...ADMIN, studentId: 'nope', contacts: [] }).status, 404);
 });
 
 test('weekly updates: one email per address, skipped if sent this week, final summary after the end', () => {
-  const { ok, call, store, env, students, outbox } = setup('2026-10-11');
+  const { ok, call, store, env, students, outbox, setContacts } = setup('2026-10-11');
   const [a, b, c] = students;
   ok('student.setMinutes', { token: b.token, date: '2026-10-06', minutes: 30 });
   ok('student.setMinutes', { token: b.token, date: '2026-10-10', minutes: 20 });
   ok('student.setMinutes', { token: c.token, date: '2026-10-09', minutes: 15 });
   ok('student.addBook', { token: b.token, title: 'Frog and Toad', status: 'finished' });
   ok('student.setPrefs', { token: b.token, goalMinutes: 100 });
-  ok('admin.setContacts', { ...ADMIN, studentId: b.studentId, sendLinks: false, contacts: [{ email: 'fam@example.com', weeklyUpdates: true }] });
-  ok('admin.setContacts', { ...ADMIN, studentId: c.studentId, sendLinks: false, contacts: [{ email: 'FAM@example.com', weeklyUpdates: true }] });
-  ok('admin.setContacts', { ...ADMIN, studentId: a.studentId, sendLinks: false, contacts: [{ email: 'quiet@example.com' }] });
+  setContacts(b.studentId, [{ email: 'fam@example.com', weeklyUpdates: true }]);
+  setContacts(c.studentId, [{ email: 'FAM@example.com', weeklyUpdates: true }]);
+  setContacts(a.studentId, [{ email: 'quiet@example.com' }]);
 
   let r = ok('admin.sendWeeklyUpdates', ADMIN);
   assert.strictEqual(r.sent, 1);
@@ -429,8 +414,8 @@ test('weekly updates: one email per address, skipped if sent this week, final su
 });
 
 test('weekly updates wait for the readathon to start and can be turned off', () => {
-  const { ok, students } = setup('2026-10-01');
-  ok('admin.setContacts', { ...ADMIN, studentId: students[0].studentId, sendLinks: false, contacts: [{ email: 'x@example.com', weeklyUpdates: true }] });
+  const { ok, students, setContacts } = setup('2026-10-01');
+  setContacts(students[0].studentId, [{ email: 'x@example.com', weeklyUpdates: true }]);
   assert.match(ok('admin.sendWeeklyUpdates', ADMIN).skipped, /hasn't started/);
   ok('admin.saveSettings', { ...ADMIN, settings: { weeklyUpdatesEnabled: false } });
   assert.match(ok('admin.sendWeeklyUpdates', ADMIN).skipped, /turned off/);
@@ -474,6 +459,31 @@ test('donations sync from Stripe: refunds, unpaid and foreign-currency payments,
   // A refund made later is picked up by the next sync.
   env.sessions[0].payment_intent = { latest_charge: { amount: 2500, amount_refunded: 2500 } };
   assert.strictEqual(ok('admin.syncDonations', ADMIN).total, 8600);
+});
+
+test('donation sync counts only this school year\'s payments, which starts September 1', () => {
+  const { ok, env, students } = setup(); // readathon starts 2026-10-05
+  const s = students[1];
+  const at = (iso) => Date.parse(iso) / 1000;
+  env.sessions = [
+    session('cs_this_year', s.code, 2500, { created: at('2026-09-01T00:00:00Z') }),
+    session('cs_last_year', s.code, 9900, { created: at('2026-08-31T23:59:59Z') }),
+    session('cs_long_ago', s.code, 7700, { created: at('2025-10-10T12:00:00Z') }),
+  ];
+  let r = ok('admin.syncDonations', ADMIN);
+  assert.deepStrictEqual([r.sessions, r.total, r.since], [1, 2500, '2026-09-01']);
+  assert.strictEqual(env.stripeCalls[0]['created[gte]'], at('2026-09-01T00:00:00Z'));
+  assert.strictEqual(ok('admin.overview', ADMIN).donations.since, '2026-09-01');
+  // Checked again in case Stripe returns older sessions anyway.
+  env.stripeIgnoresCreated = true;
+  assert.strictEqual(ok('admin.syncDonations', ADMIN).total, 2500);
+
+  // The school year follows the readathon's start date: a spring readathon counts from the September before.
+  ok('admin.saveSettings', { ...ADMIN, settings: { startDate: '2027-03-01', endDate: '2027-03-14' } });
+  assert.strictEqual(ok('admin.syncDonations', ADMIN).since, '2026-09-01');
+  ok('admin.saveSettings', { ...ADMIN, settings: { startDate: '2027-09-20', endDate: '2027-10-01' } });
+  r = ok('admin.syncDonations', ADMIN);
+  assert.deepStrictEqual([r.since, r.total], ['2027-09-01', 0]); // a new school year starts from zero
 });
 
 test('donation sync counts the embedded form\'s sessions and skips the account\'s other payments', () => {
@@ -558,9 +568,9 @@ test('donation page leaves off minutes and books until the student has entered s
 });
 
 test('links emails: one per address, listing every student that address follows', () => {
-  const { ok, students, outbox } = setup();
+  const { ok, students, outbox, setContacts } = setup();
   const [a, b, c] = students;
-  const add = (st, contacts) => ok('admin.setContacts', { ...ADMIN, studentId: st.studentId, sendLinks: false, contacts });
+  const add = (st, contacts) => setContacts(st.studentId, contacts);
   add(a, [{ email: 'parent@example.com', weeklyUpdates: true }, { email: 'grandma@example.com' }]);
   add(b, [{ email: 'parent@example.com' }]);
   add(c, [{ email: 'other@example.com' }]);
@@ -594,10 +604,8 @@ test('links emails: one per address, listing every student that address follows'
 });
 
 test('bulk sends stop at the daily quota and pick up the rest later', () => {
-  const { ok, env, students, outbox } = setup();
-  students.forEach((st, i) => ok('admin.setContacts', {
-    ...ADMIN, studentId: st.studentId, sendLinks: false, contacts: [{ email: `fam${i}@example.com`, weeklyUpdates: true }],
-  }));
+  const { ok, env, students, outbox, setContacts } = setup();
+  students.forEach((st, i) => setContacts(st.studentId, [{ email: `fam${i}@example.com`, weeklyUpdates: true }]));
   env.quota = 2;
   let r = ok('admin.emailLinks', ADMIN);
   assert.deepStrictEqual([r.sent, r.remaining, r.quotaLeft], [2, 1, 0]);
@@ -622,8 +630,8 @@ test('bulk sends stop at the daily quota and pick up the rest later', () => {
 });
 
 
-test('previews: unsaved new addresses, and samples when nobody is due an email', () => {
-  const { ok, students, outbox } = setup();
+test('previews: samples when nobody is due an email', () => {
+  const { ok, students, outbox, setContacts } = setup();
   const [a] = students;
   // Nothing on file: a placeholder family, never a real send.
   let p = ok('admin.previewEmails', { ...ADMIN, kind: 'links', anySample: true });
@@ -631,12 +639,7 @@ test('previews: unsaved new addresses, and samples when nobody is due an email',
   assert.ok(p.sample.body.includes('/s/' + a.token));
   assert.strictEqual(ok('admin.previewEmails', { ...ADMIN, kind: 'links' }).sample, null); // without anySample, as before
 
-  // What saving would send: only the addresses that are new, nothing saved.
-  ok('admin.setContacts', { ...ADMIN, studentId: a.studentId, sendLinks: false, contacts: [{ email: 'mom@example.com' }] });
-  p = ok('admin.previewEmails', { ...ADMIN, kind: 'links', studentId: a.studentId,
-    contacts: [{ email: 'mom@example.com' }, { email: 'Dad@Example.com' }] });
-  assert.deepStrictEqual([p.emails, p.recipients, p.sample.to], [1, ['dad@example.com'], 'dad@example.com']);
-  assert.deepStrictEqual(ok('admin.overview', ADMIN).students[0].contacts.map((c) => c.email), ['mom@example.com']);
+  setContacts(a.studentId, [{ email: 'mom@example.com' }]);
 
   // Weekly updates turned off: still previewable on request.
   ok('admin.emailLinks', ADMIN);
@@ -649,9 +652,9 @@ test('previews: unsaved new addresses, and samples when nobody is due an email',
 });
 
 test('a test send delivers the previewed email to any address, marked, without recording a send', () => {
-  const { ok, call, students, outbox } = setup();
+  const { ok, call, students, outbox, setContacts } = setup();
   const [a] = students;
-  ok('admin.setContacts', { ...ADMIN, studentId: a.studentId, sendLinks: false, contacts: [{ email: 'mom@example.com' }] });
+  setContacts(a.studentId, [{ email: 'mom@example.com' }]);
   const r = ok('admin.sendTestEmail', { ...ADMIN, kind: 'links', sampleEmail: 'mom@example.com', to: 'Organizer@Example.com' });
   assert.strictEqual(r.to, 'organizer@example.com');
   assert.strictEqual(outbox.length, 1);
@@ -663,14 +666,38 @@ test('a test send delivers the previewed email to any address, marked, without r
   // The family is still due its links.
   assert.strictEqual(ok('admin.overview', ADMIN).students[0].contacts[0].linksSentAt, '');
   assert.strictEqual(ok('admin.previewEmails', { ...ADMIN, kind: 'links' }).emails, 1);
-  // Unsaved new addresses (the Save emails preview) and weekly samples can be tested too.
-  ok('admin.sendTestEmail', { ...ADMIN, kind: 'links', studentId: a.studentId, contacts: [{ email: 'dad@example.com' }], to: 'o@example.com' });
-  assert.match(outbox[1].body, /email dad@example\.com would get/);
+  // Weekly samples can be tested too.
   ok('admin.sendTestEmail', { ...ADMIN, kind: 'weekly', to: 'o@example.com' });
-  assert.match(outbox[2].subject, /^\[Test\] .*reading this week/);
+  assert.match(outbox[1].subject, /^\[Test\] .*reading this week/);
   // Bad input and non-organizers are refused.
   assert.match(call('admin.sendTestEmail', { ...ADMIN, kind: 'links', to: 'nope' }).error, /email address/);
   assert.ok(!call('admin.sendTestEmail', { idToken: 'stranger', kind: 'links', to: 'o@example.com' }).ok);
+  assert.strictEqual(outbox.length, 2);
+});
+
+test('sending to one address from the preview: the real email, recorded as sent', () => {
+  const { ok, call, students, outbox, setContacts } = setup('2026-10-11');
+  const [a, b] = students;
+  setContacts(a.studentId, [{ email: 'mom@example.com', weeklyUpdates: true }, { email: 'dad@example.com' }]);
+  setContacts(b.studentId, [{ email: 'mom@example.com', weeklyUpdates: true }]);
+  // Links: only that address, covering every student it follows; the others stay due.
+  let r = ok('admin.sendToOne', { ...ADMIN, kind: 'links', email: 'Mom@Example.com' });
+  assert.deepStrictEqual([r.sent, r.failed, typeof r.quotaLeft], [1, [], 'number']);
+  assert.deepStrictEqual(outbox.map((m) => m.to), ['mom@example.com']);
+  assert.strictEqual(outbox[0].subject, 'Avery and Jordan\'s Bishop Readathon links');
+  assert.deepStrictEqual(ok('admin.previewEmails', { ...ADMIN, kind: 'links' }).recipients, ['dad@example.com']);
+  // A resend for one student sends only that student's links, even though already sent.
+  ok('admin.sendToOne', { ...ADMIN, kind: 'links', studentId: b.studentId, email: 'mom@example.com' });
+  assert.strictEqual(outbox[1].subject, 'Jordan\'s Bishop Readathon links');
+  // Weekly: this week's update, recorded so the Sunday run skips the address.
+  r = ok('admin.sendToOne', { ...ADMIN, kind: 'weekly', email: 'mom@example.com' });
+  assert.strictEqual(r.sent, 1);
+  assert.strictEqual(outbox[2].subject, 'Avery and Jordan\'s reading this week 📚');
+  assert.strictEqual(ok('admin.previewEmails', { ...ADMIN, kind: 'weekly' }).emails, 0);
+  // Refused: an address that hasn't opted in, one not in the roster, and non-organizers.
+  assert.match(call('admin.sendToOne', { ...ADMIN, kind: 'weekly', email: 'dad@example.com' }).error, /opted in/);
+  assert.match(call('admin.sendToOne', { ...ADMIN, kind: 'links', email: 'family@example.com' }).error, /not a family email in the roster/);
+  assert.strictEqual(call('admin.sendToOne', { idToken: 'stranger', kind: 'links', email: 'mom@example.com' }).status, 403);
   assert.strictEqual(outbox.length, 3);
 });
 
@@ -694,4 +721,71 @@ test('groups without a teacher are left off the class leaderboards', () => {
   assert.deepStrictEqual(home.donations.classes.map((c) => c.teacher).sort(), ['Mr. Chen', 'Ms. Rivera']);
   assert.ok(home.grades.some((g) => g.grade === '5')); // still counted by grade
   assert.strictEqual(home.donations.total, 1500); // and school-wide
+});
+
+test('starting a new readathon archives the data, clears last year\'s, and keeps settings', () => {
+  const { ok, call, store, env, students, outbox, setContacts } = setup('2026-11-20');
+  const [a] = students;
+  ok('admin.saveSettings', { ...ADMIN, settings: { schoolGoalMinutes: 5000, editsLocked: true } });
+  ok('admin.saveSettings', { ...ADMIN, settings: { editsLocked: false } });
+  ok('student.setMinutes', { token: a.token, date: '2026-10-06', minutes: 30 });
+  ok('student.addBook', { token: a.token, title: 'Frog and Toad', status: 'finished' });
+  setContacts(a.studentId, [{ email: 'mom@example.com', weeklyUpdates: true }]);
+  ok('admin.saveSettings', { ...ADMIN, settings: { editsLocked: true } });
+  env.sessions = [session('cs_1', a.code, 2500)];
+  ok('admin.syncDonations', ADMIN);
+
+  // The preview counts what will go, and changes nothing.
+  const p = ok('admin.previewNewReadathon', ADMIN);
+  assert.deepStrictEqual(p.counts, { Students: 3, Minutes: 1, Books: 1, Contacts: 1, Donations: 1 });
+  assert.strictEqual(p.title, 'Bishop Readathon');
+  assert.strictEqual(p.archiveName, 'Bishop Readathon data (archived 2026-11-20)');
+  assert.strictEqual(p.canArchive, true);
+  assert.strictEqual(store.archives.length, 0);
+
+  // Organizers only, and only with the title typed.
+  assert.strictEqual(call('admin.startNewReadathon', { idToken: 'stranger', confirm: 'Bishop Readathon' }).status, 403);
+  assert.match(call('admin.startNewReadathon', { ...ADMIN, confirm: 'yes' }).error, /Type the readathon title/);
+  assert.strictEqual(store.db.tables.Minutes.rows.length, 1);
+
+  const r = ok('admin.startNewReadathon', { ...ADMIN, confirm: '  bishop readathon ' });
+  assert.strictEqual(r.archive.name, 'Bishop Readathon data (archived 2026-11-20)');
+  assert.deepStrictEqual(r.cleared, p.counts);
+  // The archive is a full copy taken before clearing.
+  assert.strictEqual(store.archives[0].db.tables.Minutes.rows.length, 1);
+  assert.strictEqual(store.archives[0].db.tables.Students.rows.length, 3);
+  ['Students', 'Minutes', 'Books', 'Contacts', 'Donations'].forEach((t) => {
+    assert.strictEqual(store.db.tables[t].rows.length, 0, t);
+    assert.ok(store.db.tables[t].headers.length, t); // headers stay
+  });
+  // Old links stop working; settings stay, except the dates and the lock.
+  assert.strictEqual(call('student.get', { token: a.token }).status, 404);
+  assert.strictEqual(call('donation.get', { code: a.code }).status, 404);
+  const o = ok('admin.overview', ADMIN);
+  assert.deepStrictEqual([o.settings.startDate, o.settings.endDate, o.settings.editsLocked, o.settings.schoolGoalMinutes], ['', '', false, 5000]);
+  assert.ok(o.students.every((x) => !x.token && !x.minutes && !x.contacts.length));
+  assert.strictEqual(o.donations.total, 0);
+  // Donations count from today: this school year's earlier ones don't come back.
+  assert.deepStrictEqual([o.donations.since, o.donations.sinceReset], ['2026-11-20', true]);
+  assert.strictEqual(ok('admin.syncDonations', ADMIN).total, 0);
+  env.sessions.push(session('cs_2', null, 1000, { created: Date.parse('2026-11-20T15:00:00Z') / 1000 }));
+  assert.strictEqual(ok('admin.syncDonations', ADMIN).total, 1000);
+  // Next September the school year takes over again.
+  ok('admin.saveSettings', { ...ADMIN, settings: { startDate: '2027-10-04', endDate: '2027-10-15' } });
+  assert.deepStrictEqual([ok('admin.overview', ADMIN).donations.since, ok('admin.overview', ADMIN).donations.sinceReset], ['2027-09-01', false]);
+  // A sync then gives everyone new links.
+  ok('admin.syncRoster', ADMIN);
+  assert.ok(ok('admin.overview', ADMIN).students.every((x) => x.token && x.token !== a.token));
+  assert.strictEqual(outbox.length, 0);
+});
+
+test('nothing is cleared if the archive copy fails', () => {
+  const { ok, call, store, students } = setup();
+  ok('student.setMinutes', { token: students[0].token, date: '2026-10-06', minutes: 30 });
+  store.archiveCopy = () => { throw new Error('Drive is full'); };
+  const r = call('admin.startNewReadathon', { ...ADMIN, confirm: 'Bishop Readathon' });
+  assert.match(r.error, /nothing was cleared: Drive is full/);
+  assert.strictEqual(store.db.tables.Minutes.rows.length, 1);
+  assert.strictEqual(store.db.tables.Students.rows.length, 3);
+  ok('student.get', { token: students[0].token });
 });

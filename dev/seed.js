@@ -8,15 +8,20 @@ const CLASSES = [
   ['5', ''], // no teacher in the roster, as happens in real spreadsheets
 ];
 
+// Family emails, by student ID (the roster's Email columns; the only place the app gets addresses).
+const EMAILS = { 1004: ['mom@example.com', 'dad@example.com'] };
+
 function buildRoster() {
   const rows = [];
   let id = 1001;
   CLASSES.forEach(([grade, teacher], c) => {
     for (let i = 0; i < 6; i++) {
-      rows.push([String(id++), FIRST[(c * 6 + i) % FIRST.length], LAST[(c * 3 + i) % LAST.length], grade, teacher]);
+      const emails = EMAILS[id] || [];
+      rows.push([String(id++), FIRST[(c * 6 + i) % FIRST.length], LAST[(c * 3 + i) % LAST.length], grade, teacher,
+        emails[0] || '', emails[1] || '', emails[2] || '']);
     }
   });
-  return { headers: ['Student ID', 'First Name', 'Last Name', 'Grade', 'Teacher'], rows };
+  return { headers: ['Student ID', 'First Name', 'Last Name', 'Grade', 'Teacher', 'Email 1', 'Email 2', 'Email 3'], rows };
 }
 
 module.exports = { buildRoster };

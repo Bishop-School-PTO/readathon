@@ -115,8 +115,6 @@ textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-siz
 
 .toggle { display: flex; align-items: flex-start; gap: .6rem; padding: .55rem 0; font-weight: 600; cursor: pointer; }
 .toggle input { width: 1.2rem; height: 1.2rem; margin-top: .15rem; accent-color: var(--navy); }
-.contact-row { margin-bottom: .25rem; }
-.contact-row .toggle { padding: .3rem 0; }
 
 .notice { padding: .75rem 1rem; border-radius: 10px; background: var(--gold-soft); border: 1px solid #ecd77a; margin-bottom: 1rem; }
 .notice.error { background: #fde8e6; border-color: #f1b7b1; color: #7a1a14; }
@@ -382,3 +380,11 @@ body.signage #app { max-width: none; margin: 0; padding: 0; height: 100%; }
 .email-preview.ep-is-loading .ep-wait .spinner { width: 2.5rem; height: 2.5rem; border-width: 4px; }
 .email-preview.ep-is-loading form > :not(h2, .ep-wait, .ep-actions),
 .email-preview.ep-is-loading #ep-send { display: none; }
+.email-preview .ep-one { margin: -.25rem 0 .25rem; }
+.contact-list { margin: 0 0 .5rem; padding-left: 1.2rem; }
+.contact-list li { margin: .15rem 0; overflow-wrap: anywhere; }
+.btn-danger-solid { background: var(--bad); color: #fff; }
+.btn-danger-solid:disabled { opacity: .5; }
+.new-readathon { border: 1px solid var(--line); }
+#rd-counts { margin: .25rem 0 .75rem; padding-left: 1.2rem; }
+#rd-result ol { margin: .5rem 0 0; padding-left: 1.2rem; }

@@ -38,6 +38,17 @@ function createFileStore(file, roster, adminEmails) {
     cachePut(key, value, seconds) { cache.set(key, { value: JSON.stringify(value), expires: Date.now() + seconds * 1000 }); },
     cacheRemove(key) { cache.delete(key); },
     adminEmails: () => (adminEmails || []).slice(),
+    // Like the Sheets store's copy of the data spreadsheet: a JSON file next to the data file
+    // (kept in memory when there's no file).
+    archives: [],
+    archiveCopy(name) {
+      const copy = JSON.parse(JSON.stringify(db));
+      this.archives.push({ name, db: copy });
+      if (!file) return { name, url: '' };
+      const out = file.replace(/\.json$/, '') + '-archive-' + name.replace(/[^A-Za-z0-9-]+/g, '-').replace(/^-|-$/g, '') + '.json';
+      fs.writeFileSync(out, JSON.stringify(copy, null, 1));
+      return { name, url: '' };
+    },
   };
 }
 
