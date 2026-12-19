@@ -388,3 +388,11 @@ body.signage #app { max-width: none; margin: 0; padding: 0; height: 100%; }
 .new-readathon { border: 1px solid var(--line); }
 #rd-counts { margin: .25rem 0 .75rem; padding-left: 1.2rem; }
 #rd-result ol { margin: .5rem 0 0; padding-left: 1.2rem; }
+/* Start a new readathon: greyed out when it can't run, with the reason in the state line. */
+.new-readathon.is-disabled > h2, .new-readathon.is-disabled > p.muted { opacity: .55; }
+.new-readathon.is-disabled .btn:disabled { opacity: .45; cursor: not-allowed; background: var(--line); color: var(--muted); }
+.new-readathon-state { margin: 0 0 .75rem; padding: .6rem .8rem; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); font-size: .95rem; }
+.new-readathon-state.is-ready { background: #e9f7ef; border-color: #b7e2c6; color: var(--good); }
+/* Options that depend on the toggle above them. */
+.toggle-sub { margin-left: 1.8rem; }
+.toggle-sub.is-off .toggle { opacity: .5; cursor: not-allowed; }

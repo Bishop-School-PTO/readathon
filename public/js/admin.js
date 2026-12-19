@@ -116,12 +116,25 @@
 
   // --- Tabs ----------------------------------------------------------------
 
+  // Each tab has a URL fragment (/admin#overview, #students, #settings), so a reload stays on the
+  // tab and links can open one. Switching tabs replaces the URL rather than adding history, so
+  // Back leaves the page. A missing or unknown fragment shows Overview.
+  var TABS = Array.prototype.map.call(document.querySelectorAll('[data-tab]'), function (b) { return b.dataset.tab; });
+
+  function showTab(name) {
+    if (TABS.indexOf(name) < 0) name = TABS[0];
+    document.querySelectorAll('[data-tab]').forEach(function (b) { b.setAttribute('aria-selected', String(b.dataset.tab === name)); });
+    document.querySelectorAll('[data-panel]').forEach(function (p) { p.hidden = p.dataset.panel !== name; });
+  }
+
   document.querySelectorAll('[data-tab]').forEach(function (btn) {
     btn.onclick = function () {
-      document.querySelectorAll('[data-tab]').forEach(function (b) { b.setAttribute('aria-selected', String(b === btn)); });
-      document.querySelectorAll('[data-panel]').forEach(function (p) { p.hidden = p.dataset.panel !== btn.dataset.tab; });
+      showTab(btn.dataset.tab);
+      try { history.replaceState(null, '', '#' + btn.dataset.tab); } catch (e) { location.hash = btn.dataset.tab; }
     };
   });
+  window.addEventListener('hashchange', function () { showTab(location.hash.slice(1)); });
+  showTab(location.hash.slice(1));
 
   // --- Overview ------------------------------------------------------------
 
@@ -720,6 +733,46 @@
       if (el.type === 'checkbox') el.checked = !!data.settings[el.name];
       else el.value = data.settings[el.name];
     });
+    renderNewReadathon();
+    syncRaisedBreakdowns();
+  }
+
+  // The by-grade and by-class options only matter while money raised is shown at all.
+  function syncRaisedBreakdowns() {
+    var on = $('settings-form').elements.showDonationTotals.checked;
+    $('raised-breakdowns').classList.toggle('is-off', !on);
+    ['showRaisedByGrade', 'showRaisedByClass'].forEach(function (n) { $('settings-form').elements[n].disabled = !on; });
+  }
+  $('settings-form').elements.showDonationTotals.addEventListener('change', syncRaisedBreakdowns);
+
+  function longDate(d) { return RA.formatDate(d, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }); }
+  function nextDay(d) {
+    var x = new Date(d + 'T00:00:00Z');
+    x.setUTCDate(x.getUTCDate() + 1);
+    return x.toISOString().slice(0, 10);
+  }
+
+  // "Start a new readathon" is only for after the end date, and only when there's data to clear.
+  // The server sends the state (newReadathonStatus) and refuses the reset in the same cases.
+  function renderNewReadathon() {
+    var st = data.newReadathon || { state: 'available' };
+    var msg = $('new-readathon-state');
+    var html = '';
+    if (st.state === 'ready') {
+      html = '<strong>✓ Ready for a new readathon.</strong> There are no student links, minutes, books, family-email records or donations to clear. ' +
+        'Next: put this year\'s students in the roster, set the dates above and click <strong>Save settings</strong>, then click <strong>Sync roster</strong>.';
+    } else if (st.state === 'noEndDate') {
+      html = '<strong>Not available: the current readathon has no end date.</strong> Set the end date above and click <strong>Save settings</strong>. ' +
+        'You can start a new readathon the day after that date.';
+    } else if (st.state === 'notEnded') {
+      html = '<strong>Not available until ' + RA.esc(longDate(nextDay(st.endDate))) + '.</strong> The current readathon ends on ' +
+        RA.esc(longDate(st.endDate)) + ', and starting a new one clears its data, so it waits until the readathon is over.';
+    }
+    msg.innerHTML = html;
+    msg.hidden = !html;
+    msg.className = 'new-readathon-state' + (st.state === 'ready' ? ' is-ready' : '');
+    $('new-readathon').disabled = st.state !== 'available';
+    document.querySelector('.new-readathon').classList.toggle('is-disabled', st.state !== 'available');
   }
 
   $('settings-form').onsubmit = async function (e) {

@@ -528,6 +528,17 @@ test('donation totals: hidden until synced, organizers can turn them off, per-st
   assert.strictEqual(d.raised, 2500);
   assert.strictEqual(d.donationCount, 1);
 
+  // Each breakdown can be hidden on its own; the school total stays.
+  assert.ok(home.donations.grades.length && home.donations.classes.length);
+  ok('admin.saveSettings', { ...ADMIN, settings: { showRaisedByGrade: false } });
+  home = ok('home', {});
+  assert.deepStrictEqual([home.donations.total, home.donations.grades, home.donations.classes.length > 0], [2500, null, true]);
+  ok('admin.saveSettings', { ...ADMIN, settings: { showRaisedByGrade: true, showRaisedByClass: false } });
+  home = ok('home', {});
+  assert.deepStrictEqual([home.donations.total, home.donations.grades.length > 0, home.donations.classes], [2500, true, null]);
+  ok('admin.saveSettings', { ...ADMIN, settings: { showRaisedByGrade: false } });
+  assert.deepStrictEqual([ok('home', {}).donations.grades, ok('home', {}).donations.classes, ok('home', {}).donations.total], [null, null, 2500]);
+
   ok('admin.saveSettings', { ...ADMIN, settings: { showDonationTotals: false } });
   home = ok('home', {});
   assert.strictEqual(home.donations, null);
@@ -742,6 +753,7 @@ test('starting a new readathon archives the data, clears last year\'s, and keeps
   ok('admin.syncDonations', ADMIN);
 
   // The preview counts what will go, and changes nothing.
+  assert.deepStrictEqual(ok('admin.overview', ADMIN).newReadathon, { state: 'available', endDate: '2026-10-15' });
   const p = ok('admin.previewNewReadathon', ADMIN);
   assert.deepStrictEqual(p.counts, { Students: 3, Minutes: 1, Books: 1, Contacts: 1, Donations: 1 });
   assert.strictEqual(p.title, 'Bishop Readathon');
@@ -769,6 +781,11 @@ test('starting a new readathon archives the data, clears last year\'s, and keeps
   assert.strictEqual(call('donation.get', { code: a.code }).status, 404);
   const o = ok('admin.overview', ADMIN);
   assert.deepStrictEqual([o.settings.startDate, o.settings.endDate, o.settings.editsLocked, o.settings.schoolGoalMinutes], ['', '', false, 5000]);
+  // Everything is clear: ready for a new readathon, and the reset won't run again.
+  assert.deepStrictEqual(o.newReadathon, { state: 'ready', endDate: '' });
+  const again = call('admin.startNewReadathon', { ...ADMIN, confirm: 'Bishop Readathon' });
+  assert.deepStrictEqual([again.status, /already clear/.test(again.error)], [409, true]);
+  assert.strictEqual(store.archives.length, 1);
   assert.ok(o.students.every((x) => !x.token && !x.minutes && !x.contacts.length));
   assert.strictEqual(o.donations.total, 0);
   // Donations count from today: this school year's earlier ones don't come back.
@@ -786,12 +803,41 @@ test('starting a new readathon archives the data, clears last year\'s, and keeps
 });
 
 test('nothing is cleared if the archive copy fails', () => {
-  const { ok, call, store, students } = setup();
+  const { ok, call, store, env, students } = setup();
   ok('student.setMinutes', { token: students[0].token, date: '2026-10-06', minutes: 30 });
+  env.today = () => '2026-11-20'; // after the end date
   store.archiveCopy = () => { throw new Error('Drive is full'); };
   const r = call('admin.startNewReadathon', { ...ADMIN, confirm: 'Bishop Readathon' });
   assert.match(r.error, /nothing was cleared: Drive is full/);
   assert.strictEqual(store.db.tables.Minutes.rows.length, 1);
   assert.strictEqual(store.db.tables.Students.rows.length, 3);
   ok('student.get', { token: students[0].token });
+});
+
+test('a new readathon can start only after the end date, and only with data to clear', () => {
+  const { ok, call, store, env } = setup(); // today 2026-10-09, readathon Oct 5-15
+  const status = () => ok('admin.overview', ADMIN).newReadathon;
+  const start = () => call('admin.startNewReadathon', { ...ADMIN, confirm: 'Bishop Readathon' });
+  // Under way, and on the last day: not yet.
+  assert.deepStrictEqual(status(), { state: 'notEnded', endDate: '2026-10-15' });
+  env.today = () => '2026-10-15';
+  assert.strictEqual(status().state, 'notEnded');
+  let r = start();
+  assert.deepStrictEqual([r.status, /hasn't ended yet/.test(r.error)], [409, true]);
+  assert.strictEqual(ok('admin.previewNewReadathon', ADMIN).status.state, 'notEnded');
+  // No end date: refused, whatever the day.
+  ok('admin.saveSettings', { ...ADMIN, settings: { endDate: '' } });
+  assert.deepStrictEqual(status(), { state: 'noEndDate', endDate: '' });
+  r = start();
+  assert.deepStrictEqual([r.status, /no end date/.test(r.error)], [409, true]);
+  // The day after the end date: allowed.
+  ok('admin.saveSettings', { ...ADMIN, settings: { endDate: '2026-10-15' } });
+  env.today = () => '2026-10-16';
+  assert.strictEqual(status().state, 'available');
+  ok('admin.startNewReadathon', { ...ADMIN, confirm: 'Bishop Readathon' });
+  assert.strictEqual(status().state, 'ready');
+  // A new roster sync fills the records again; without dates it waits for an end date.
+  ok('admin.syncRoster', ADMIN);
+  assert.strictEqual(status().state, 'noEndDate');
+  assert.strictEqual(store.archives.length, 1);
 });

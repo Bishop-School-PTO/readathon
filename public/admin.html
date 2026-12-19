@@ -139,7 +139,11 @@
           <label class="toggle"><input type="checkbox" name="defaultShowRaised"> Show how much has been raised for the student</label>
           <h3 style="margin-top:1rem">Donation totals</h3>
           <p class="muted small">Totals come from the Stripe donation link and refresh about every 10 minutes. Organizers always see them here.</p>
-          <label class="toggle"><input type="checkbox" name="showDonationTotals"> Show money raised on the site (school total, by grade and class, and on donation pages of students who opt in)</label>
+          <label class="toggle"><input type="checkbox" name="showDonationTotals"> Show money raised on the site (school total, the breakdowns below, and on donation pages of students who opt in)</label>
+          <div class="toggle-sub" id="raised-breakdowns">
+            <label class="toggle"><input type="checkbox" name="showRaisedByGrade"> Show money raised by grade on the home page</label>
+            <label class="toggle"><input type="checkbox" name="showRaisedByClass"> Show money raised by class on the home page</label>
+          </div>
           <h3 style="margin-top:1rem">Family emails</h3>
           <p class="muted small">Weekly updates go out Sunday evenings to family emails that opted in, plus one final summary after the end date.
             Each button below opens a preview; emails are sent only from the preview, with <strong>Send all emails now</strong>.</p>
@@ -176,8 +180,9 @@
             student's log link and donation code, logged minutes, books, family-email records and donations, so the next readathon starts empty.
             Settings are kept, except that the dates are cleared and reading logs are unlocked. Old log links and donation pages stop working,
             and donations made before today stop counting.</p>
+          <p class="new-readathon-state" id="new-readathon-state" hidden></p>
           <div class="row">
-            <button class="btn btn-danger" type="button" id="new-readathon">Start a new readathon…</button>
+            <button class="btn btn-danger" type="button" id="new-readathon" aria-describedby="new-readathon-state">Start a new readathon…</button>
             <span class="status" id="new-readathon-status" role="status"></span>
           </div>
         </div>

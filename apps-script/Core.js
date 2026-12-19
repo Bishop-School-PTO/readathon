@@ -63,6 +63,8 @@ var DEFAULT_SETTINGS = {
   weeklyUpdatesEnabled: true,
   emailReplyTo: '',
   showDonationTotals: true,
+  showRaisedByGrade: true, // the home page's "Raised by grade" table (with showDonationTotals)
+  showRaisedByClass: true, // the home page's "Raised by class" table (with showDonationTotals)
   defaultShowRaised: false,
 };
 
@@ -76,6 +78,8 @@ var SETTING_TYPES = {
   defaultShowClassMinutes: 'bool',
   weeklyUpdatesEnabled: 'bool',
   showDonationTotals: 'bool',
+  showRaisedByGrade: 'bool',
+  showRaisedByClass: 'bool',
   defaultShowRaised: 'bool',
   startDate: 'date',
   endDate: 'date',
@@ -573,9 +577,10 @@ var ACTIONS = {
       donations = {
         total: agg.raised.total,
         count: agg.raised.count,
-        grades: gradeList.map(function (g) { return { grade: g.grade, raised: g.raised }; }),
-        classes: allClasses.map(function (c) { return { teacher: c.teacher, grade: c.grade, raised: c.raised }; })
-          .sort(function (a, b) { return b.raised - a.raised || compareGrades(a.grade, b.grade); }),
+        // null when an organizer hides that breakdown: the amounts aren't sent at all.
+        grades: s.showRaisedByGrade ? gradeList.map(function (g) { return { grade: g.grade, raised: g.raised }; }) : null,
+        classes: s.showRaisedByClass ? allClasses.map(function (c) { return { teacher: c.teacher, grade: c.grade, raised: c.raised }; })
+          .sort(function (a, b) { return b.raised - a.raised || compareGrades(a.grade, b.grade); }) : null,
       };
     }
     return {
@@ -872,6 +877,7 @@ var ACTIONS = {
       today: ctx.env.today(),
       // Links for organizers, who can already open these files ({roster, data}; null in local dev).
       spreadsheets: ctx.store.spreadsheetUrls ? ctx.store.spreadsheetUrls() : null,
+      newReadathon: newReadathonStatus(ctx),
       students: students,
       classes: classes,
       unlinked: students.filter(function (x) { return !x.token; }).length,
@@ -909,14 +915,15 @@ var ACTIONS = {
     var counts = {};
     RESET_TABLES.forEach(function (name) { counts[name] = loadTable(ctx, name).records.length; });
     return { title: s.readathonTitle, counts: counts, archiveName: archiveName(s, ctx.env.today()),
-      canArchive: !!ctx.store.archiveCopy };
+      canArchive: !!ctx.store.archiveCopy, status: newReadathonStatus(ctx) };
   },
 
   /**
    * Ends the current readathon's data: saves a copy of the data spreadsheet, then clears the
    * Students, Minutes, Books, Contacts and Donations tabs (headers stay), counts donations only
    * from today, clears the dates and unlocks reading logs. `confirm` must be the readathon's
-   * title. Nothing is cleared if the copy fails.
+   * title. Only once the readathon is over (today is after its end date) and there's data to clear
+   * (see newReadathonStatus). Nothing is cleared if the copy fails.
    */
   'admin.startNewReadathon': function (ctx, req) {
     var admin = requireAdmin(ctx, req);
@@ -927,6 +934,8 @@ var ACTIONS = {
     if (!ctx.store.archiveCopy) throw new ApiError('This copy of the app can\'t archive the data spreadsheet.', 500);
     var today = ctx.env.today();
     return ctx.store.withLock(function () {
+      var status = newReadathonStatus(ctx);
+      if (status.state !== 'available') throw new ApiError(NEW_READATHON_REFUSALS[status.state], 409);
       var cleared = {};
       RESET_TABLES.forEach(function (name) { cleared[name] = loadTable(ctx, name).records.length; });
       var archive;
@@ -1634,6 +1643,26 @@ function donationRow(session) {
  */
 // Cleared by "Start a new readathon". Settings stay (the organizer updates them for the new year).
 var RESET_TABLES = ['Students', 'Minutes', 'Books', 'Contacts', 'Donations'];
+
+/**
+ * Whether "Start a new readathon" can run, as {state, endDate}:
+ *   'ready'     every reset table is already empty: nothing to archive or clear
+ *   'noEndDate' the current readathon has no end date, so it can't be over
+ *   'notEnded'  today is on or before the end date
+ *   'available' the readathon is over and has data to clear
+ */
+function newReadathonStatus(ctx) {
+  var s = getSettings(ctx);
+  var empty = RESET_TABLES.every(function (name) { return !loadTable(ctx, name).records.length; });
+  var state = empty ? 'ready' : !s.endDate ? 'noEndDate' : ctx.env.today() <= s.endDate ? 'notEnded' : 'available';
+  return { state: state, endDate: s.endDate };
+}
+
+var NEW_READATHON_REFUSALS = {
+  ready: 'The records are already clear: the app is ready for a new readathon.',
+  noEndDate: 'The current readathon has no end date. Set its end date under Settings; you can start a new readathon once that date has passed.',
+  notEnded: 'The current readathon hasn\'t ended yet. You can start a new readathon the day after its end date.',
+};
 
 function archiveName(settings, today) {
   return settings.readathonTitle + ' data (archived ' + today + ')';

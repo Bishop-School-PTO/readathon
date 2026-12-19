@@ -141,7 +141,7 @@ Google's login isn't required for students or donors: the web app runs as you, a
 
 ### 6. Start the next readathon
 
-**Settings → Start a new readathon…** prepares the app for next year. It shows how many student links, days of minutes, books, family-email records and donations will be cleared, and asks you to type the readathon title. It then:
+**Settings → Start a new readathon…** prepares the app for next year. It's available only once the readathon is over (the day after its end date) and there's data to clear; otherwise the button is greyed out and the card says why: no end date set, not over yet (with the first day it can run), or the records are already clear and the app is ready for a new readathon. The server refuses the reset in the same cases. It shows how many student links, days of minutes, books, family-email records and donations will be cleared, and asks you to type the readathon title. It then:
 
 1. Saves a full copy of the data spreadsheet, named `<title> data (archived <date>)`, in the My Drive of the account that runs the app, shared with the data spreadsheet's editors (`Spreadsheet.copy`, so no new Google permission is needed). If the copy fails, nothing is cleared.
 2. Clears the **Students**, **Minutes**, **Books**, **Contacts** and **Donations** tabs, keeping their headers. Old log links, donation pages and unsubscribe links stop working.
@@ -149,6 +149,8 @@ Google's login isn't required for students or donors: the web app runs as you, a
 4. Clears the start and end dates and unlocks reading logs. Other settings are kept. The roster isn't touched.
 
 Then update the roster, set the new dates, and click **Sync roster**.
+
+The admin tabs have URL fragments (`/admin#overview`, `#students`, `#settings`): a reload stays on the current tab, and a link with the fragment opens that tab after sign-in.
 
 ## Family emails
 
@@ -174,7 +176,7 @@ A **test-mode** link already exists in the PTO's Stripe sandbox: `https://donate
 2. In Apps Script, under **Project Settings → Script properties**, add `STRIPE_API_KEY` (the `rk_…` key) and `STRIPE_PAYMENT_LINK_ID` (`plink_…`). Run `setup()` again.
 3. In `/admin`, the **Overview** tab shows totals and when they were last synced. Click **Sync donations now** to refresh right away.
 
-Only payments made in the readathon's **school year** count: from September 1 (midnight UTC) on or before the readathon's start date, or before today if no start date is set. Last year's donations drop out once the new start date is saved, with no Stripe changes needed. The school-year start is `SCHOOL_YEAR_START_MONTH_DAY` in `apps-script/Core.js`. Only payments that Stripe marks `paid` count, minus refunds. Bank payments that are still clearing appear once they clear. Payments without a student code (for example, someone using the bare link) count toward the school total only. Organizers always see totals in `/admin`. **Settings → Show money raised on the site** controls everything public: the school total and the grade and class breakdowns on the home page, the student's own total on their log page, and per-student amounts on donation pages. Per-student amounts appear only for students who tick **Show how much money has been raised for me**, which is off by default. Organizers can change that default under Settings.
+Only payments made in the readathon's **school year** count: from September 1 (midnight UTC) on or before the readathon's start date, or before today if no start date is set. Last year's donations drop out once the new start date is saved, with no Stripe changes needed. The school-year start is `SCHOOL_YEAR_START_MONTH_DAY` in `apps-script/Core.js`. Only payments that Stripe marks `paid` count, minus refunds. Bank payments that are still clearing appear once they clear. Payments without a student code (for example, someone using the bare link) count toward the school total only. Organizers always see totals in `/admin`. **Settings → Show money raised on the site** controls everything public: the school total and the grade and class breakdowns on the home page (each breakdown can also be hidden on its own with **Show money raised by grade** and **Show money raised by class**; a hidden one isn't sent to the browser at all), the student's own total on their log page, and per-student amounts on donation pages. Per-student amounts appear only for students who tick **Show how much money has been raised for me**, which is off by default. Organizers can change that default under Settings.
 
 **Going live:**
 

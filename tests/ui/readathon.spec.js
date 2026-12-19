@@ -396,6 +396,20 @@ test('money raised: school totals by grade and class, and per student only when 
   await expect(page.getByRole('heading', { name: 'Raised by class' })).toBeVisible();
   await expect(page.locator('tr', { hasText: s.teacher }).last()).toContainText('$');
 
+  // An organizer hides the by-class breakdown; the school total and by-grade table stay.
+  const save = (settings) => request.post('/api', { data: { action: 'admin.saveSettings', idToken: 'dev:organizer@example.com', settings } });
+  await save({ showRaisedByClass: false });
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Raised by grade' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Raised by class' })).toHaveCount(0);
+  await expect(page.locator('.stat').filter({ hasText: 'raised for the PTO' })).toBeVisible();
+  // Both hidden: no breakdown section at all, but the total still shows.
+  await save({ showRaisedByGrade: false });
+  await page.reload();
+  await expect(page.getByRole('heading', { name: /^Raised/ })).toHaveCount(0);
+  await expect(page.locator('.stat').filter({ hasText: 'raised for the PTO' })).toBeVisible();
+  await save({ showRaisedByGrade: true, showRaisedByClass: true });
+
   await page.goto('/d/' + s.code);
   await expect(page.locator('#donate-link')).toHaveAttribute('href', /donate\.stripe\.com\/.*client_reference_id=/);
   await expect(page.getByText(/raised for/)).toHaveCount(0); // off by default
@@ -705,13 +719,54 @@ test('embedded donation form: starts before the reader\'s data arrives, and is d
 });
 
 // Clears the dev data, so it stays the last test in this file.
+test('admin tabs have URL fragments: reload stays on the tab, and links open one', async ({ page }) => {
+  await page.goto('/admin#settings');
+  await page.getByLabel('Email', { exact: true }).fill('organizer@example.com');
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  // The fragment survives sign-in and opens that tab.
+  await expect(page.getByRole('tab', { name: 'Settings' })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('[data-panel="settings"]')).toBeVisible();
+  await expect(page.locator('[data-panel="overview"]')).toBeHidden();
+
+  await page.getByRole('tab', { name: 'Students & links' }).click();
+  await expect(page).toHaveURL(/\/admin#students$/);
+  await page.reload();
+  await expect(page.getByRole('tab', { name: 'Students & links' })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('#student-rows tr').first()).toBeVisible();
+
+  // Changing the fragment switches tabs; an unknown one falls back to Overview.
+  await page.evaluate(() => { location.hash = 'overview'; });
+  await expect(page.locator('[data-panel="overview"]')).toBeVisible();
+  await page.evaluate(() => { location.hash = 'nope'; });
+  await expect(page.getByRole('tab', { name: 'Overview' })).toHaveAttribute('aria-selected', 'true');
+});
+
 test('organizer starts a new readathon: preview, type the title, archive and clear', async ({ page, request }) => {
   const before = await students(request);
   await page.goto('/admin');
   await page.getByLabel('Email', { exact: true }).fill('organizer@example.com');
   await page.getByRole('button', { name: 'Sign in' }).click();
   await page.getByRole('tab', { name: 'Settings' }).click();
-  await page.getByRole('button', { name: 'Start a new readathon…' }).click();
+  const startBtn = page.getByRole('button', { name: 'Start a new readathon…' });
+  const state = page.locator('#new-readathon-state');
+  // While the readathon is under way (dev: it ends 9 days after DEV_TODAY), it's greyed out with the reason.
+  await expect(startBtn).toBeDisabled();
+  await expect(state).toHaveText(/^Not available until Monday, October 19, 2026\. The current readathon ends on Sunday, October 18, 2026/);
+  await expect(page.locator('.new-readathon')).toHaveClass(/is-disabled/);
+  // No end date: also unavailable, with that reason.
+  await page.getByLabel('End date').fill('');
+  await page.getByRole('button', { name: 'Save settings' }).click();
+  await expect(state).toHaveText(/^Not available: the current readathon has no end date\./);
+  await expect(startBtn).toBeDisabled();
+  // Once the end date has passed, it's available.
+  await page.getByLabel('Start date').fill('2026-09-20');
+  await page.getByLabel('End date').fill('2026-10-01');
+  await page.getByRole('button', { name: 'Save settings' }).click();
+  await expect(startBtn).toBeEnabled();
+  await expect(state).toBeHidden();
+  await expect(page.locator('.new-readathon')).not.toHaveClass(/is-disabled/);
+
+  await startBtn.click();
   const dlg = page.getByRole('dialog', { name: 'Start a new readathon' });
   await expect(dlg.locator('#rd-counts li').first()).toContainText(/\d+ student log links and donation codes/);
   await expect(dlg.locator('#rd-archive')).toHaveText('Bishop Readathon data (archived 2026-10-09)');
@@ -734,6 +789,11 @@ test('organizer starts a new readathon: preview, type the title, archive and cle
   await expect(go).toBeHidden();
   await dlg.getByRole('button', { name: 'Close' }).click();
   await expect(dlg).toBeHidden();
+
+  // Everything is clear: greyed out and marked ready.
+  await expect(state).toHaveText(/^✓ Ready for a new readathon\. There are no student links, minutes, books, family-email records or donations to clear\./);
+  await expect(startBtn).toBeDisabled();
+  await expect(page.locator('.new-readathon')).toHaveClass(/is-disabled/);
 
   // Old links stop working; the settings form shows the cleared dates.
   expect((await students(request)).every((s) => !s.token)).toBe(true);
